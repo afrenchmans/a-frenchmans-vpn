@@ -1,0 +1,160 @@
+using VpnClient.Core.Models;
+using VpnClient.Core.Persistence;
+
+namespace VpnClient.Core.Checking;
+
+public sealed record ConnectBestFilter
+{
+    public ServerProtocol? Protocol { get; init; }
+
+    public string? Country { get; init; }
+
+    public bool FavoritesOnly { get; init; }
+
+    public bool OnlyEnabled { get; init; } = true;
+
+    public string? SourceId { get; init; }
+}
+
+public sealed record RankedServer
+{
+    public required ServerConfig Server { get; init; }
+
+    public required ServerRating Rating { get; init; }
+}
+
+public sealed record ConnectBestResult
+{
+    public ServerConfig? BestServer { get; init; }
+
+    public IReadOnlyList<RankedServer> Ranked { get; init; } = [];
+
+    public IReadOnlyList<RankedServer> FailoverOrder { get; init; } = [];
+
+    public IReadOnlyList<CheckResult> LatestChecks { get; init; } = [];
+
+    public bool HasWorkingServer => BestServer is not null;
+}
+
+public sealed class ConnectBestSelector
+{
+    private readonly IServerRepository _serverRepository;
+    private readonly IServerCheckRepository _checkRepository;
+    private readonly IServerChecker _checker;
+    private readonly ServerRatingOptions _ratingOptions;
+
+    public ConnectBestSelector(
+        IServerRepository serverRepository,
+        IServerCheckRepository checkRepository,
+        IServerChecker checker,
+        ServerRatingOptions? ratingOptions = null)
+    {
+        ArgumentNullException.ThrowIfNull(serverRepository);
+        ArgumentNullException.ThrowIfNull(checkRepository);
+        ArgumentNullException.ThrowIfNull(checker);
+        _serverRepository = serverRepository;
+        _checkRepository = checkRepository;
+        _checker = checker;
+        _ratingOptions = ratingOptions ?? new ServerRatingOptions();
+        _ratingOptions.Validate();
+    }
+
+    public async Task<ConnectBestResult> FindBestAsync(
+        ConnectBestFilter? filter = null,
+        bool checkServers = true,
+        CancellationToken cancellationToken = default)
+    {
+        await _serverRepository.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        await _checkRepository.InitializeAsync(cancellationToken).ConfigureAwait(false);
+
+        var requestedFilter = filter ?? new ConnectBestFilter();
+        var servers = await _serverRepository.ListServersAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        var candidates = ApplyFilter(servers, requestedFilter).ToList();
+        if (candidates.Count == 0)
+        {
+            return new ConnectBestResult();
+        }
+
+        IReadOnlyList<CheckResult> latestChecks = [];
+        if (checkServers)
+        {
+            var serversToCheck = OrderForLiveCheck(candidates)
+                .Take(_ratingOptions.MaxServersToCheck)
+                .ToList();
+            var results = await _checker.CheckManyAsync(serversToCheck, cancellationToken).ConfigureAwait(false);
+            await _checkRepository.AddResultsAsync(results, cancellationToken).ConfigureAwait(false);
+            latestChecks = results;
+        }
+
+        var ratings = new Dictionary<string, ServerRating>(StringComparer.OrdinalIgnoreCase);
+        foreach (var server in candidates)
+        {
+            var history = await _checkRepository.GetRecentResultsAsync(server.Id, _ratingOptions.HistoryWindow, cancellationToken).ConfigureAwait(false);
+            ratings[server.Id] = ServerRatingCalculator.Calculate(server, history, _ratingOptions);
+        }
+
+        var rankedServers = ServerRatingCalculator.OrderByScore(candidates, ratings);
+        var ranked = rankedServers
+            .Select(server => new RankedServer { Server = server, Rating = ratings[server.Id] })
+            .ToList();
+
+        var reachable = ranked.Where(static item => item.Rating.RecentSuccesses > 0).ToList();
+        var unreachable = ranked.Where(static item => item.Rating.RecentSuccesses == 0).ToList();
+        var failoverOrder = reachable.Concat(unreachable).ToList();
+        var best = reachable.FirstOrDefault()?.Server;
+
+        return new ConnectBestResult
+        {
+            BestServer = best,
+            Ranked = ranked,
+            FailoverOrder = failoverOrder,
+            LatestChecks = latestChecks,
+        };
+    }
+
+    private static IEnumerable<ServerConfig> ApplyFilter(IEnumerable<ServerConfig> servers, ConnectBestFilter filter)
+    {
+        var query = servers;
+        if (filter.OnlyEnabled)
+        {
+            query = query.Where(static server => server.IsEnabled);
+        }
+
+        if (filter.Protocol is not null)
+        {
+            query = query.Where(server => server.Protocol == filter.Protocol);
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.Country))
+        {
+            query = query.Where(server => string.Equals(server.Country, filter.Country, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (filter.FavoritesOnly)
+        {
+            query = query.Where(static server => server.IsFavorite);
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.SourceId))
+        {
+            query = query.Where(server => server.SourceId == filter.SourceId);
+        }
+
+        return query;
+    }
+
+    /// <summary>
+    /// Live checks are expensive (each probe starts its own sing-box), so only the most
+    /// promising candidates are probed: favorites, then recently verified servers,
+    /// then the most recently checked ones.
+    /// </summary>
+    private static IEnumerable<ServerConfig> OrderForLiveCheck(IEnumerable<ServerConfig> servers)
+    {
+        return servers
+            .OrderByDescending(static server => server.IsFavorite)
+            .ThenByDescending(static server => server.LastSuccessAt ?? DateTimeOffset.MinValue)
+            .ThenByDescending(static server => server.LastCheckedAt ?? DateTimeOffset.MinValue)
+            .ThenBy(static server => server.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(static server => server.Id, StringComparer.Ordinal);
+    }
+}

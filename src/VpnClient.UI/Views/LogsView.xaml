@@ -1,0 +1,19 @@
+<UserControl x:Class="VpnClient.UI.Views.LogsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:loc="clr-namespace:VpnClient.UI.Markup">
+    <Grid Margin="16">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <TextBlock Grid.Row="0" FontSize="22" FontWeight="SemiBold" Text="{loc:Loc Logs}"/>
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,8,0,4">
+            <Button Content="{loc:Loc Refresh}" Command="{Binding RefreshCommand}" Margin="4"/>
+            <Button Content="{loc:Loc CopySanitized}" Command="{Binding CopySanitizedCommand}" Margin="4"/>
+            <Button Content="{loc:Loc ExportLogs}" Click="OnExportClick" Margin="4"/>
+            <Button Content="{loc:Loc ClearView}" Command="{Binding ClearViewCommand}" Margin="4"/>
+            <TextBox Width="300" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Margin="8,4,4,4"/>
+        </StackPanel>
+        <ListView Grid.Row="2" ItemsSource="{Binding FilteredLogs}" FontFamily="Cascadia Mono,Consolas" FontSize="12"/>
+        <TextBlock Grid.Row="3" Text="{Binding StatusMessage}" Foreground="OrangeRed" TextWrapping="Wrap" Margin="4"/>
+        <TextBlock Grid.Row="4" Text="{loc:Loc LogsSanitizedExport}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+    </Grid>
+</UserControl>

@@ -1,0 +1,64 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{2308368E-BC32-437E-BF96-3DE7BD010A8B}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VpnClient.Shared", "src\VpnClient.Shared\VpnClient.Shared.csproj", "{90FD9B85-61A3-40A4-80F0-304DFBF46FB8}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VpnClient.Core", "src\VpnClient.Core\VpnClient.Core.csproj", "{5496200E-0AD8-4AA9-8CE7-3FE2AAA2EDC9}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VpnClient.Service", "src\VpnClient.Service\VpnClient.Service.csproj", "{AB4748EE-0061-4303-A069-114C10DCC840}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VpnClient.UI", "src\VpnClient.UI\VpnClient.UI.csproj", "{BFB9DC87-AF59-4606-BF61-F915A7E18A22}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "test", "test", "{2FB53289-460C-4060-A663-66EF45F63EB1}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VpnClient.Tests", "test\VpnClient.Tests\VpnClient.Tests.csproj", "{BCED88C4-5479-4155-A90D-E708FDF132CE}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VpnClient.Stage6.Tests", "test\VpnClient.Stage6.Tests\VpnClient.Stage6.Tests.csproj", "{89782088-6833-45E9-9F6C-79DD9B5D68FD}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{90FD9B85-61A3-40A4-80F0-304DFBF46FB8}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{90FD9B85-61A3-40A4-80F0-304DFBF46FB8}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{90FD9B85-61A3-40A4-80F0-304DFBF46FB8}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{90FD9B85-61A3-40A4-80F0-304DFBF46FB8}.Release|Any CPU.Build.0 = Release|Any CPU
+		{5496200E-0AD8-4AA9-8CE7-3FE2AAA2EDC9}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{5496200E-0AD8-4AA9-8CE7-3FE2AAA2EDC9}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{5496200E-0AD8-4AA9-8CE7-3FE2AAA2EDC9}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{5496200E-0AD8-4AA9-8CE7-3FE2AAA2EDC9}.Release|Any CPU.Build.0 = Release|Any CPU
+		{AB4748EE-0061-4303-A069-114C10DCC840}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{AB4748EE-0061-4303-A069-114C10DCC840}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{AB4748EE-0061-4303-A069-114C10DCC840}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{AB4748EE-0061-4303-A069-114C10DCC840}.Release|Any CPU.Build.0 = Release|Any CPU
+		{BFB9DC87-AF59-4606-BF61-F915A7E18A22}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{BFB9DC87-AF59-4606-BF61-F915A7E18A22}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{BFB9DC87-AF59-4606-BF61-F915A7E18A22}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{BFB9DC87-AF59-4606-BF61-F915A7E18A22}.Release|Any CPU.Build.0 = Release|Any CPU
+		{BCED88C4-5479-4155-A90D-E708FDF132CE}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{BCED88C4-5479-4155-A90D-E708FDF132CE}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{BCED88C4-5479-4155-A90D-E708FDF132CE}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{BCED88C4-5479-4155-A90D-E708FDF132CE}.Release|Any CPU.Build.0 = Release|Any CPU
+		{89782088-6833-45E9-9F6C-79DD9B5D68FD}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{89782088-6833-45E9-9F6C-79DD9B5D68FD}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{89782088-6833-45E9-9F6C-79DD9B5D68FD}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{89782088-6833-45E9-9F6C-79DD9B5D68FD}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{90FD9B85-61A3-40A4-80F0-304DFBF46FB8} = {2308368E-BC32-437E-BF96-3DE7BD010A8B}
+		{5496200E-0AD8-4AA9-8CE7-3FE2AAA2EDC9} = {2308368E-BC32-437E-BF96-3DE7BD010A8B}
+		{AB4748EE-0061-4303-A069-114C10DCC840} = {2308368E-BC32-437E-BF96-3DE7BD010A8B}
+		{BFB9DC87-AF59-4606-BF61-F915A7E18A22} = {2308368E-BC32-437E-BF96-3DE7BD010A8B}
+		{BCED88C4-5479-4155-A90D-E708FDF132CE} = {2FB53289-460C-4060-A663-66EF45F63EB1}
+		{89782088-6833-45E9-9F6C-79DD9B5D68FD} = {2FB53289-460C-4060-A663-66EF45F63EB1}
+	EndGlobalSection
+EndGlobal

@@ -1,0 +1,159 @@
+<UserControl x:Class="VpnClient.UI.Views.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:loc="clr-namespace:VpnClient.UI.Markup">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="16">
+            <Border BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1"
+                    Padding="12" Margin="0,0,12,12" CornerRadius="8">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock FontSize="24" FontWeight="SemiBold" Text="{loc:Loc Settings}"/>
+                        <TextBlock Text="{loc:Loc SettingsDescription}" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,6,0,0"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="{loc:Loc Save}" Command="{Binding SaveCommand}" Margin="4"/>
+                        <Button Content="{loc:Loc Apply}" Command="{Binding ApplyRenderOptionsCommand}" Margin="4"/>
+                        <Button Content="{loc:Loc Cancel}" Command="{Binding CancelCommand}" Margin="4"/>
+                        <Button Content="{loc:Loc Reset}" Command="{Binding ResetCommand}" Margin="4"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <TabControl Margin="0,4">
+                <TabItem Header="{loc:Loc Appearance}">
+                    <StackPanel Margin="12">
+                        <GroupBox Header="{loc:Loc Language}" Padding="8" Margin="0,8">
+                            <StackPanel>
+                                <ComboBox ItemsSource="{Binding Languages}" SelectedItem="{Binding Language}"/>
+                                <TextBlock Text="{loc:Loc LanguageHint}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                        </GroupBox>
+                        <GroupBox Header="{loc:Loc Theme}" Padding="8" Margin="0,8">
+                            <StackPanel>
+                                <ComboBox ItemsSource="{Binding Themes}" SelectedItem="{Binding Theme}"/>
+                                <TextBlock Text="{loc:Loc ThemeHint}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                        </GroupBox>
+                    </StackPanel>
+                </TabItem>
+
+                <TabItem Header="{loc:Loc Window}">
+                    <StackPanel Margin="12">
+                        <CheckBox Content="{loc:Loc CloseToTray}" IsChecked="{Binding CloseToTray}" Margin="4"/>
+                        <CheckBox Content="{loc:Loc Autostart}" IsChecked="{Binding Autostart}" Margin="4"/>
+                        <CheckBox Content="{loc:Loc Notifications}" IsChecked="{Binding Notifications}" Margin="4"/>
+                        <CheckBox Content="{loc:Loc NoAdmin}" IsChecked="True" IsEnabled="False" Margin="4"/>
+                        <TextBlock Text="{loc:Loc WindowHint}" TextWrapping="Wrap" Margin="8,8"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    </StackPanel>
+                </TabItem>
+
+                <TabItem Header="{loc:Loc VpnSettings}">
+                    <StackPanel Margin="12">
+                        <GroupBox Header="{loc:Loc Mode}" Padding="8" Margin="0,8">
+                            <StackPanel>
+                                <ComboBox ItemsSource="{Binding ConnectionModes}" SelectedItem="{Binding ConnectionMode}"/>
+                                <TextBlock Text="{loc:Loc ConnectionModeHint}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                        </GroupBox>
+
+                        <GroupBox Header="{loc:Loc KillSwitchHook}" Padding="8" Margin="0,8">
+                            <StackPanel>
+                                <CheckBox Content="{loc:Loc KillSwitchHook}" IsChecked="{Binding KillSwitchRequested}"/>
+                                <TextBlock Text="{loc:Loc KillSwitchDescription}" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,6,0,0"/>
+                            </StackPanel>
+                        </GroupBox>
+
+                        <GroupBox Header="{loc:Loc RuntimeFailover}" Padding="8" Margin="0,8">
+                            <StackPanel>
+                                <CheckBox Content="{loc:Loc RuntimeFailover}" IsChecked="{Binding RuntimeFailover}"/>
+                                <TextBlock Text="{loc:Loc RuntimeFailoverHint}" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,6,0,0"/>
+                            </StackPanel>
+                        </GroupBox>
+
+                        <GroupBox Header="{loc:Loc SplitProfileMaster}" Padding="8" Margin="0,8">
+                            <StackPanel>
+                                <CheckBox Content="{loc:Loc SplitMaster}" IsChecked="{Binding SplitTunnelingEnabled}" Margin="4"/>
+                                <ComboBox ItemsSource="{Binding Profiles}" SelectedValue="{Binding SplitTunnelingProfileId}" SelectedValuePath="Id"
+                                          DisplayMemberPath="Name" Margin="4"/>
+                                <TextBlock Text="{loc:Loc SplitProfileSelection}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                <TextBlock Text="{loc:Loc SplitProfileHint}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                        </GroupBox>
+                    </StackPanel>
+                </TabItem>
+
+                <TabItem Header="{loc:Loc RenderOptions}">
+                    <StackPanel Margin="12">
+                        <CheckBox Content="{loc:Loc BlockIpv6}" IsChecked="{Binding BlockIpv6}" Margin="4"/>
+                        <CheckBox Content="{loc:Loc IncludeIpv6Address}" IsChecked="{Binding IncludeIpv6Address}" Margin="4"/>
+                        <CheckBox Content="{loc:Loc LanBypassSetting}" IsChecked="{Binding LanBypass}" Margin="4"/>
+                        <CheckBox Content="{loc:Loc DnsLeakProtection}" IsChecked="{Binding DnsLeakProtection}" Margin="4"/>
+                        <CheckBox Content="{loc:Loc DnsStrict}" IsChecked="{Binding DnsStrict}" Margin="4"/>
+                        <TextBlock Text="{loc:Loc DnsRemote}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="4"/>
+                        <TextBlock Text="{loc:Loc RenderOptionsApply}" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="4"/>
+                        <TextBlock Text="{loc:Loc ReconnectAfterRenderOptions}" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="4"/>
+                        <StackPanel Orientation="Horizontal" Margin="4">
+                            <Button Content="{loc:Loc Apply}" Command="{Binding ApplyRenderOptionsCommand}" Margin="4"/>
+                            <Button Content="{loc:Loc Refresh}" Command="{Binding ReloadRenderOptionsCommand}" Margin="4"/>
+                        </StackPanel>
+                    </StackPanel>
+                </TabItem>
+
+                <TabItem Header="{loc:Loc ConnectBestSettings}">
+                    <StackPanel Margin="12">
+                        <TextBlock Text="{loc:Loc ConnectBestHint}" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="4"/>
+                        <ComboBox ItemsSource="{Binding ConnectBestProtocols}" SelectedItem="{Binding ConnectBestProtocol}" Margin="4"/>
+                        <ComboBox ItemsSource="{Binding ConnectBestCountries}" SelectedItem="{Binding ConnectBestCountry}" Margin="4" IsEditable="True"/>
+                        <CheckBox Content="{loc:Loc ConnectBestFavoritesOnly}" IsChecked="{Binding ConnectBestFavoritesOnly}" Margin="4"/>
+                        <ComboBox ItemsSource="{Binding ConnectBestSourceOptions}" SelectedValue="{Binding ConnectBestSourceId}" SelectedValuePath="Id"
+                                  DisplayMemberPath="Name" Margin="4"/>
+                        <CheckBox Content="{loc:Loc ConnectBestCheckServers}" IsChecked="{Binding ConnectBestCheckServers}" Margin="4"/>
+                        <Button Content="{loc:Loc RunConnectBest}" Command="{Binding RunConnectBestCommand}" HorizontalAlignment="Left" Margin="4"/>
+                    </StackPanel>
+                </TabItem>
+
+                <TabItem Header="{loc:Loc ServiceStatus}">
+                    <StackPanel Margin="12">
+                        <TextBlock FontWeight="SemiBold" Text="{Binding ServiceDetail}" TextWrapping="Wrap" Margin="4"/>
+                        <TextBlock>
+                            <Run Text="{loc:Loc ProtocolVersion}"/><Run Text=": "/><Run Text="{Binding ProtocolVersion, Mode=OneWay}"/>
+                        </TextBlock>
+                        <TextBlock FontWeight="SemiBold" Text="{loc:Loc Capabilities}" Margin="0,4,0,0"/>
+                        <ListBox ItemsSource="{Binding Capabilities}" Height="220" Margin="4"/>
+                        <Button Content="{loc:Loc CheckService}" Command="{Binding CheckServiceCommand}" HorizontalAlignment="Left" Margin="4"/>
+                        <TextBlock Text="{loc:Loc NoAdmin}" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="4"/>
+                    </StackPanel>
+                </TabItem>
+
+                <TabItem Header="{loc:Loc ResetOptional}">
+                    <StackPanel Margin="12">
+                        <TextBlock Text="{loc:Loc ResetOptional}" FontWeight="SemiBold" Margin="4"/>
+                        <TextBlock Text="{loc:Loc ResetHint}" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="4"/>
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="{loc:Loc Reset}" Command="{Binding ResetCommand}" HorizontalAlignment="Left" Margin="4"/>
+                            <Button Content="{loc:Loc ExportLogs}" Click="OnExportSanitizedLogsClick" HorizontalAlignment="Left" Margin="4"/>
+                        </StackPanel>
+                        <TextBlock Text="{loc:Loc LogsSanitizedExport}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="4"/>
+                    </StackPanel>
+                </TabItem>
+            </TabControl>
+
+            <Border BorderBrush="OrangeRed" BorderThickness="1" Padding="8" Margin="0,8" CornerRadius="4">
+                <TextBlock Text="{Binding StatusMessage}" Foreground="OrangeRed" TextWrapping="Wrap" Margin="4"/>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

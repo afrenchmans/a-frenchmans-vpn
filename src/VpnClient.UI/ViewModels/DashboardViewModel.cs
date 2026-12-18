@@ -1,0 +1,1100 @@
+using System.Collections.ObjectModel;
+using System.Globalization;
+using System.Text.Json;
+using System.Windows;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using VpnClient.Contracts;
+using VpnClient.UI.Collections;
+using VpnClient.UI.Services;
+
+namespace VpnClient.UI.ViewModels;
+
+public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
+{
+    private readonly IpcService _ipc;
+    private readonly ServersViewModel _servers;
+    private readonly ProgramsViewModel _programs;
+    private readonly LogsViewModel _logs;
+    private readonly SettingsService _settings;
+    private readonly TrayService _tray;
+    private readonly LocalizationService _loc = LocalizationService.Instance;
+
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(120);
+    private static readonly TimeSpan DisconnectTimeout = TimeSpan.FromSeconds(15);
+    private const int MaxPickerServers = 200;
+
+    private TunnelState _state = TunnelState.Disconnected;
+    private VpnConnectionMode _mode = VpnConnectionMode.Tunnel;
+    private string _selectedServerId = string.Empty;
+    private string _currentServerName = string.Empty;
+    private string? _country;
+    private int? _pingMs;
+    private double _downloadKbps;
+    private double _uploadKbps;
+    private long _sessionDownloadBytes;
+    private long _sessionUploadBytes;
+    private DateTimeOffset? _connectedAt;
+    private bool _killSwitch;
+    private string _statusMessage = string.Empty;
+    private string? _errorCode;
+    private bool _isBusy;
+    private bool _runtimeHealthSupported = true;
+    private bool _runtimeHealthEnabled;
+    private bool? _runtimeHealthHealthy;
+    private int _runtimeHealthFailures;
+    private int _runtimeHealthThreshold;
+    private DateTimeOffset? _runtimeHealthCheckedAt;
+    private CancellationTokenSource? _operationCts;
+    private CancellationTokenSource? _pollingCts;
+    private Task? _pollingTask;
+    private EventPipeService? _events;
+    private int _disconnectGeneration;
+
+    public DashboardViewModel(
+        IpcService ipc,
+        ServersViewModel servers,
+        ProgramsViewModel programs,
+        LogsViewModel logs,
+        SettingsService settings,
+        TrayService tray)
+    {
+        _ipc = ipc;
+        _servers = servers;
+        _programs = programs;
+        _logs = logs;
+        _settings = settings;
+        _tray = tray;
+
+        ConnectCommand = new AsyncRelayCommand(ConnectAsync, CanConnect);
+        ConnectBestCommand = new AsyncRelayCommand(ConnectBestAsync, () => !IsBusy);
+        DisconnectCommand = new AsyncRelayCommand(DisconnectAsync, () => State != TunnelState.Disconnected);
+        ReconnectCommand = new AsyncRelayCommand(ReconnectAsync, () => !IsBusy && !string.IsNullOrWhiteSpace(SelectedServerId));
+        RefreshCommand = new AsyncRelayCommand((CancellationToken token) => RefreshAllAsync(token), () => !IsBusy);
+        CancelCommand = new RelayCommand(Cancel);
+        RestoreWindowCommand = new RelayCommand(() => _tray.RestoreWindow());
+        QuitCommand = new RelayCommand(() => _tray.Quit());
+
+        _servers.SelectedServerChanged += (_, server) =>
+        {
+            if (server is not null && !string.Equals(SelectedServerId, server.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                SelectedServerId = server.Id;
+            }
+        };
+        _servers.Servers.CollectionChanged += (_, _) => RebuildPickerServers();
+
+        _mode = _settings.Current.ConnectionMode;
+        _servers.ConnectionMode = _mode;
+    }
+
+    public IAsyncRelayCommand ConnectCommand { get; }
+
+    public IAsyncRelayCommand ConnectBestCommand { get; }
+
+    public IAsyncRelayCommand DisconnectCommand { get; }
+
+    public IAsyncRelayCommand ReconnectCommand { get; }
+
+    public IAsyncRelayCommand RefreshCommand { get; }
+
+    public IRelayCommand CancelCommand { get; }
+
+    public IRelayCommand RestoreWindowCommand { get; }
+
+    public IRelayCommand QuitCommand { get; }
+
+    public ObservableCollection<VpnConnectionMode> ModeOptions { get; } = [VpnConnectionMode.Tunnel, VpnConnectionMode.SystemProxy];
+
+    public TunnelState State
+    {
+        get => _state;
+        private set
+        {
+            if (SetProperty(ref _state, value))
+            {
+                OnPropertyChanged(nameof(StateText));
+                OnPropertyChanged(nameof(IsConnected));
+                OnPropertyChanged(nameof(ShowConnectAction));
+                OnPropertyChanged(nameof(ShowDisconnectAction));
+                NotifyCommandsChanged();
+            }
+        }
+    }
+
+    public string StateText => _loc.T(StateKey(State));
+
+    public bool IsConnected => State == TunnelState.Connected;
+
+    public bool ShowConnectAction => State is TunnelState.Disconnected or TunnelState.Failed;
+
+    public bool ShowDisconnectAction => !ShowConnectAction;
+
+    public VpnConnectionMode Mode
+    {
+        get => _mode;
+        set
+        {
+            if (SetProperty(ref _mode, value))
+            {
+                _servers.ConnectionMode = value;
+                _settings.Current.ConnectionMode = value;
+                _ = SaveSettingsAndServiceModeAsync(value);
+                OnPropertyChanged(nameof(ModeText));
+            }
+        }
+    }
+
+    public string ModeText => Mode == VpnConnectionMode.Tunnel ? _loc.T("Tunnel") : _loc.T("SystemProxy");
+
+    public string SelectedServerId
+    {
+        get => _selectedServerId;
+        set
+        {
+            if (SetProperty(ref _selectedServerId, value ?? string.Empty))
+            {
+                var server = _servers.Servers.FirstOrDefault(candidate => candidate.Id == SelectedServerId);
+                if (server is not null)
+                {
+                    _servers.SelectedServer = server;
+                }
+
+                RebuildPickerServers();
+                ConnectCommand.NotifyCanExecuteChanged();
+                ReconnectCommand.NotifyCanExecuteChanged();
+            }
+        }
+    }
+
+    public string CurrentServerName
+    {
+        get => _currentServerName;
+        private set => SetProperty(ref _currentServerName, IpcService.Sanitize(value) ?? string.Empty);
+    }
+
+    public string? Country
+    {
+        get => _country;
+        private set => SetProperty(ref _country, IpcService.Sanitize(value));
+    }
+
+    public int? PingMs
+    {
+        get => _pingMs;
+        private set
+        {
+            if (SetProperty(ref _pingMs, value))
+            {
+                OnPropertyChanged(nameof(PingText));
+            }
+        }
+    }
+
+    public string PingText => PingMs is null ? "—" : $"{PingMs} ms";
+
+    public double DownloadKbps
+    {
+        get => _downloadKbps;
+        private set
+        {
+            if (SetProperty(ref _downloadKbps, value))
+            {
+                OnPropertyChanged(nameof(DownloadText));
+                OnPropertyChanged(nameof(SpeedText));
+            }
+        }
+    }
+
+    public double UploadKbps
+    {
+        get => _uploadKbps;
+        private set
+        {
+            if (SetProperty(ref _uploadKbps, value))
+            {
+                OnPropertyChanged(nameof(UploadText));
+                OnPropertyChanged(nameof(SpeedText));
+            }
+        }
+    }
+
+    public string DownloadText => Formatting.FormatKbps(DownloadKbps);
+
+    public string UploadText => Formatting.FormatKbps(UploadKbps);
+
+    public string SpeedText => $"↓ {DownloadText}  ↑ {UploadText}";
+
+    public long SessionDownloadBytes
+    {
+        get => _sessionDownloadBytes;
+        private set
+        {
+            if (SetProperty(ref _sessionDownloadBytes, value))
+            {
+                OnPropertyChanged(nameof(SessionTrafficText));
+                OnPropertyChanged(nameof(SessionDownloadedText));
+            }
+        }
+    }
+
+    public long SessionUploadBytes
+    {
+        get => _sessionUploadBytes;
+        private set
+        {
+            if (SetProperty(ref _sessionUploadBytes, value))
+            {
+                OnPropertyChanged(nameof(SessionTrafficText));
+                OnPropertyChanged(nameof(SessionUploadedText));
+            }
+        }
+    }
+
+    public string SessionDownloadedText => Formatting.FormatBytes(SessionDownloadBytes);
+
+    public string SessionUploadedText => Formatting.FormatBytes(SessionUploadBytes);
+
+    public string SessionTrafficText => $"↓ {SessionDownloadedText}  ↑ {SessionUploadedText}";
+
+    public DateTimeOffset? ConnectedAt
+    {
+        get => _connectedAt;
+        private set
+        {
+            if (SetProperty(ref _connectedAt, value))
+            {
+                OnPropertyChanged(nameof(SessionDurationText));
+            }
+        }
+    }
+
+    public string SessionDurationText
+    {
+        get
+        {
+            if (ConnectedAt is null || State != TunnelState.Connected)
+            {
+                return "—";
+            }
+
+            return Formatting.FormatDuration(DateTimeOffset.UtcNow - ConnectedAt.Value.ToUniversalTime());
+        }
+    }
+
+    public string StatusMessage
+    {
+        get => _statusMessage;
+        private set => SetProperty(ref _statusMessage, IpcService.Sanitize(value) ?? string.Empty);
+    }
+
+    public string? ErrorCode
+    {
+        get => _errorCode;
+        private set => SetProperty(ref _errorCode, value);
+    }
+
+    public bool IsBusy
+    {
+        get => _isBusy;
+        private set
+        {
+            if (SetProperty(ref _isBusy, value))
+            {
+                NotifyCommandsChanged();
+            }
+        }
+    }
+
+    public void SetStatusMessage(string message)
+    {
+        StatusMessage = message;
+    }
+
+    // Connect Best настройки (сохраняются локально per-user, режим передаётся в IPC).
+    public string? ConnectBestProtocol
+    {
+        get => _settings.Current.ConnectBest.Protocol;
+        set
+        {
+            _settings.Current.ConnectBest.Protocol = string.IsNullOrWhiteSpace(value) ? null : value;
+            OnPropertyChanged();
+            _ = _settings.SaveAsync();
+        }
+    }
+
+    public string? ConnectBestCountry
+    {
+        get => _settings.Current.ConnectBest.Country;
+        set
+        {
+            _settings.Current.ConnectBest.Country = string.IsNullOrWhiteSpace(value) ? null : value;
+            OnPropertyChanged();
+            _ = _settings.SaveAsync();
+        }
+    }
+
+    public bool ConnectBestFavoritesOnly
+    {
+        get => _settings.Current.ConnectBest.FavoritesOnly;
+        set
+        {
+            _settings.Current.ConnectBest.FavoritesOnly = value;
+            OnPropertyChanged();
+            _ = _settings.SaveAsync();
+        }
+    }
+
+    public string? ConnectBestSourceId
+    {
+        get => _settings.Current.ConnectBest.SourceId;
+        set
+        {
+            _settings.Current.ConnectBest.SourceId = string.IsNullOrWhiteSpace(value) ? null : value;
+            OnPropertyChanged();
+            _ = _settings.SaveAsync();
+        }
+    }
+
+    public bool ConnectBestCheckServers
+    {
+        get => _settings.Current.ConnectBest.CheckServers;
+        set
+        {
+            _settings.Current.ConnectBest.CheckServers = value;
+            OnPropertyChanged();
+            _ = _settings.SaveAsync();
+        }
+    }
+
+    public BulkObservableCollection<ServerItemViewModel> PickerServers { get; } = [];
+
+    public event EventHandler? ServersUpdated;
+
+    public event EventHandler? SourceUpdated;
+
+    public event EventHandler? RulesUpdated;
+
+    public event EventHandler<string>? LogReceived;
+
+    public event EventHandler? CrashReconnectRequested;
+
+    public static string StateKey(TunnelState state) => state switch
+    {
+        TunnelState.Disconnected => "StateDisconnected",
+        TunnelState.Checking => "StateChecking",
+        TunnelState.Connecting => "StateConnecting",
+        TunnelState.Connected => "StateConnected",
+        TunnelState.Reconnecting => "StateReconnecting",
+        TunnelState.Disconnecting => "StateDisconnecting",
+        TunnelState.Failed => "StateFailed",
+        _ => "StateDisconnected",
+    };
+
+    public async Task StartAsync(CancellationToken cancellationToken = default)
+    {
+        await RefreshAllAsync(cancellationToken).ConfigureAwait(true);
+        await RefreshRuntimeHealthAsync(cancellationToken).ConfigureAwait(true);
+
+        try
+        {
+            await _ipc.SendAsync(IpcCommands.SetConnectionMode, _mode.ToString(), cancellationToken).ConfigureAwait(true);
+        }
+        catch
+        {
+            // Сервис может быть временно недоступен; polling продолжит.
+        }
+
+        _events = new EventPipeService(OnEventAsync, Ipc.EventPipeName);
+        _events.Start();
+
+        _pollingCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _pollingTask = Task.Run(() => PollingLoopAsync(_pollingCts.Token), CancellationToken.None);
+    }
+
+    private void RebuildPickerServers()
+    {
+        var picker = _servers.Servers.Take(MaxPickerServers).ToList();
+        if (!string.IsNullOrWhiteSpace(SelectedServerId)
+            && !picker.Any(candidate => string.Equals(candidate.Id, SelectedServerId, StringComparison.OrdinalIgnoreCase)))
+        {
+            var selected = _servers.Servers.FirstOrDefault(candidate => string.Equals(candidate.Id, SelectedServerId, StringComparison.OrdinalIgnoreCase));
+            if (selected is not null)
+            {
+                picker.Add(selected);
+            }
+        }
+
+        PickerServers.ReplaceAll(picker);
+    }
+
+    public async Task RefreshAllAsync(CancellationToken cancellationToken = default)
+    {
+        await RestoreStatusAsync(cancellationToken).ConfigureAwait(true);
+        await _servers.RefreshAsync().ConfigureAwait(true);
+        await _programs.RefreshAsync().ConfigureAwait(true);
+    }
+
+    public async Task RestoreStatusAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var status = await _ipc.GetStatusAsync(cancellationToken).ConfigureAwait(true);
+            if (status is not null)
+            {
+                ApplyStatus(status);
+            }
+
+            StatusMessage = string.Empty;
+            ErrorCode = null;
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = _loc.T("NoService");
+            ErrorCode = ex is IpcException ipc ? ipc.ErrorCode : nameof(TunnelFailureKind.Internal);
+            _ = ex;
+        }
+    }
+
+    private async Task ConnectAsync(CancellationToken cancellationToken = default)
+    {
+        var serverId = !string.IsNullOrWhiteSpace(SelectedServerId)
+            ? SelectedServerId
+            : _servers.SelectedServer?.Id;
+        if (string.IsNullOrWhiteSpace(serverId))
+        {
+            StatusMessage = _loc.T("ErrorServerNotFound");
+            return;
+        }
+
+        await RunAsync(async token =>
+        {
+            var status = await _ipc.SendAsync<ConnectionStatus>(
+                IpcCommands.ConnectServer,
+                new ConnectRequest { ServerId = serverId, Mode = Mode },
+                token,
+                ConnectTimeout).ConfigureAwait(true);
+            if (status is not null)
+            {
+                ApplyStatus(status);
+            }
+        }, cancellationToken).ConfigureAwait(true);
+    }
+
+    private async Task ConnectBestAsync(CancellationToken cancellationToken = default)
+    {
+        await RunAsync(async token =>
+        {
+            var preferences = _settings.Current.ConnectBest;
+            var status = await _ipc.SendAsync<ConnectionStatus>(
+                IpcCommands.ConnectBest,
+                new ConnectBestRequest
+                {
+                    Protocol = string.IsNullOrWhiteSpace(preferences.Protocol) ? null : preferences.Protocol,
+                    Country = string.IsNullOrWhiteSpace(preferences.Country) ? null : preferences.Country.Trim(),
+                    FavoritesOnly = preferences.FavoritesOnly,
+                    SourceId = string.IsNullOrWhiteSpace(preferences.SourceId) ? null : preferences.SourceId,
+                    CheckServers = preferences.CheckServers,
+                    Mode = Mode,
+                },
+                token,
+                ConnectTimeout).ConfigureAwait(true);
+            if (status is not null)
+            {
+                ApplyStatus(status);
+            }
+        }, cancellationToken).ConfigureAwait(true);
+    }
+
+    private async Task DisconnectAsync(CancellationToken cancellationToken = default)
+    {
+        // Disconnect must not wait behind an in-flight connect/health operation or a busy flag.
+        Interlocked.Increment(ref _disconnectGeneration);
+        _operationCts?.Cancel();
+        State = TunnelState.Disconnecting;
+        StatusMessage = string.Empty;
+        ErrorCode = null;
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(DisconnectTimeout);
+        try
+        {
+            var status = await _ipc.SendAsync<ConnectionStatus>(
+                IpcCommands.Disconnect,
+                cancellationToken: timeoutCts.Token,
+                timeout: DisconnectTimeout).ConfigureAwait(true);
+            if (status is not null)
+            {
+                ApplyStatus(status);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            ErrorCode = nameof(TunnelFailureKind.Canceled);
+            StatusMessage = _loc.T("DisconnectPending");
+        }
+        catch (Exception ex)
+        {
+            ApplyException(ex);
+        }
+    }
+
+    private async Task ReconnectAsync(CancellationToken cancellationToken = default)
+    {
+        await RunAsync(async token =>
+        {
+            var status = await _ipc.SendAsync<ConnectionStatus>(
+                IpcCommands.Reconnect,
+                cancellationToken: token,
+                timeout: ConnectTimeout).ConfigureAwait(true);
+            if (status is not null)
+            {
+                ApplyStatus(status);
+            }
+        }, cancellationToken).ConfigureAwait(true);
+    }
+
+    private async Task RunAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default)
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        _operationCts?.Cancel();
+        _operationCts?.Dispose();
+        _operationCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var token = _operationCts.Token;
+        var disconnectGeneration = Volatile.Read(ref _disconnectGeneration);
+        IsBusy = true;
+        StatusMessage = string.Empty;
+        ErrorCode = null;
+        try
+        {
+            await operation(token).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            if (Volatile.Read(ref _disconnectGeneration) == disconnectGeneration)
+            {
+                StatusMessage = _loc.T("OperationCanceled");
+                ErrorCode = nameof(TunnelFailureKind.Canceled);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (Volatile.Read(ref _disconnectGeneration) == disconnectGeneration)
+            {
+                ApplyException(ex);
+            }
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    public void ApplyException(Exception exception)
+    {
+        if (exception is IpcException ipc)
+        {
+            ErrorCode = ipc.ErrorCode;
+            if (string.Equals(ipc.ErrorCode, nameof(TunnelFailureKind.Canceled), StringComparison.OrdinalIgnoreCase))
+            {
+                StatusMessage = _loc.T("OperationCanceled");
+                return;
+            }
+
+            StatusMessage = FriendlyError(ipc.ErrorCode, ipc.Message);
+        }
+        else if (exception is OperationCanceledException)
+        {
+            ErrorCode = nameof(TunnelFailureKind.Canceled);
+            StatusMessage = _loc.T("OperationCanceled");
+            return;
+        }
+        else
+        {
+            ErrorCode = nameof(TunnelFailureKind.Internal);
+            StatusMessage = _loc.T("OperationFailed") + " " + (IpcService.Sanitize(exception.Message) ?? string.Empty);
+        }
+
+        CrashReconnectRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void ApplyStatus(ConnectionStatus status)
+    {
+        // While a disconnect is in flight, stale events from the canceled connect/traffic pipeline
+        // must not flip the UI back to an active state.
+        if (State == TunnelState.Disconnecting
+            && status.State is TunnelState.Connected or TunnelState.Checking or TunnelState.Connecting or TunnelState.Reconnecting)
+        {
+            return;
+        }
+
+        var previousState = State;
+        State = status.State;
+        if (_mode != status.Mode)
+        {
+            _mode = status.Mode;
+            _servers.ConnectionMode = status.Mode;
+            _settings.Current.ConnectionMode = status.Mode;
+            OnPropertyChanged(nameof(Mode));
+            OnPropertyChanged(nameof(ModeText));
+        }
+
+        CurrentServerName = status.ServerName ?? string.Empty;
+        Country = status.Country;
+        PingMs = status.PingMs;
+        DownloadKbps = status.DownloadKbps;
+        UploadKbps = status.UploadKbps;
+        SessionDownloadBytes = status.SessionDownloadBytes;
+        SessionUploadBytes = status.SessionUploadBytes;
+        ConnectedAt = status.ConnectedAt;
+        if (_killSwitch != status.KillSwitch)
+        {
+            _killSwitch = status.KillSwitch;
+            OnPropertyChanged(nameof(KillSwitch));
+        }
+
+        if (status.State == TunnelState.Failed)
+        {
+            ErrorCode = status.ErrorCode;
+            StatusMessage = FriendlyError(status.ErrorCode, status.ErrorMessage);
+        }
+        else if (status.State == TunnelState.Connected)
+        {
+            ErrorCode = null;
+            StatusMessage = string.Empty;
+        }
+        else if (status.State == TunnelState.Disconnected && previousState != TunnelState.Disconnected)
+        {
+            ErrorCode = null;
+            StatusMessage = string.Empty;
+        }
+
+        if (status.ServerId is not null && !string.IsNullOrWhiteSpace(status.ServerId))
+        {
+            _selectedServerId = status.ServerId;
+            OnPropertyChanged(nameof(SelectedServerId));
+        }
+
+        OnPropertyChanged(nameof(ProfileName));
+        OnPropertyChanged(nameof(KillSwitch));
+    }
+
+    /// <summary>
+    /// Traffic telemetry events only update live speed/session counters for the active session;
+    /// they never change the connection state, so a late sample cannot revert Disconnect.
+    /// </summary>
+    private void ApplyTraffic(ConnectionStatus status)
+    {
+        if (State != TunnelState.Connected || status.State != TunnelState.Connected)
+        {
+            return;
+        }
+
+        if (ConnectedAt is not null && status.ConnectedAt is not null && status.ConnectedAt != ConnectedAt)
+        {
+            return;
+        }
+
+        DownloadKbps = status.DownloadKbps;
+        UploadKbps = status.UploadKbps;
+        SessionDownloadBytes = status.SessionDownloadBytes;
+        SessionUploadBytes = status.SessionUploadBytes;
+    }
+
+    public string? ProfileName => _statusProfileName ?? _programs.SelectedProfile?.Name;
+
+    private string? _statusProfileName;
+
+    public bool KillSwitch => _killSwitch;
+
+    public bool RuntimeHealthSupported => _runtimeHealthSupported;
+
+    public bool RuntimeHealthEnabled => _runtimeHealthEnabled;
+
+    public bool? RuntimeHealthHealthy => _runtimeHealthHealthy;
+
+    public bool HealthIsActive => _runtimeHealthSupported && _runtimeHealthEnabled;
+
+    public bool HealthIsHealthy => HealthIsActive && _runtimeHealthHealthy == true;
+
+    public bool HealthIsFailing => HealthIsActive && _runtimeHealthHealthy == false;
+
+    public string HealthStatusText
+    {
+        get
+        {
+            if (!_runtimeHealthSupported)
+            {
+                return _loc.T("HealthUnavailable");
+            }
+
+            if (!_runtimeHealthEnabled)
+            {
+                return _loc.T("HealthDisabled");
+            }
+
+            if (_runtimeHealthHealthy == true)
+            {
+                return _loc.T("HealthOk");
+            }
+
+            return _runtimeHealthHealthy == false ? _loc.T("HealthFailing") : _loc.T("HealthUnknown");
+        }
+    }
+
+    public string HealthDetailsText
+    {
+        get
+        {
+            if (!_runtimeHealthSupported || !_runtimeHealthEnabled)
+            {
+                return string.Empty;
+            }
+
+            var lastCheck = _runtimeHealthCheckedAt is null
+                ? _loc.T("HealthNever")
+                : _runtimeHealthCheckedAt.Value.ToLocalTime().ToString("HH:mm:ss", CultureInfo.CurrentCulture);
+            return _loc.T("HealthFailures")
+                + ": "
+                + _runtimeHealthFailures.ToString(CultureInfo.CurrentCulture)
+                + "/"
+                + _runtimeHealthThreshold.ToString(CultureInfo.CurrentCulture)
+                + "    "
+                + _loc.T("HealthLastCheck")
+                + ": "
+                + lastCheck;
+        }
+    }
+
+    private async Task RefreshRuntimeHealthAsync(CancellationToken cancellationToken = default)
+    {
+        RuntimeHealthState? state;
+        try
+        {
+            state = await _ipc.SendAsync<RuntimeHealthState>(
+                IpcCommands.GetRuntimeHealth,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is IpcException or IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        {
+            await RunOnDispatcherAsync(MarkRuntimeHealthUnavailable).ConfigureAwait(false);
+            return;
+        }
+
+        if (state is not null)
+        {
+            await RunOnDispatcherAsync(() => ApplyRuntimeHealthState(state)).ConfigureAwait(false);
+        }
+    }
+
+    private void ApplyRuntimeHealthState(RuntimeHealthState state)
+    {
+        _runtimeHealthSupported = true;
+        _runtimeHealthEnabled = state.Enabled;
+        _runtimeHealthHealthy = state.LastProbeHealthy;
+        _runtimeHealthFailures = state.ConsecutiveFailures;
+        _runtimeHealthThreshold = state.FailureThreshold;
+        _runtimeHealthCheckedAt = state.LastProbeAt;
+        NotifyRuntimeHealthChanged();
+    }
+
+    private void MarkRuntimeHealthUnavailable()
+    {
+        if (!_runtimeHealthSupported)
+        {
+            return;
+        }
+
+        _runtimeHealthSupported = false;
+        NotifyRuntimeHealthChanged();
+    }
+
+    private void NotifyRuntimeHealthChanged()
+    {
+        OnPropertyChanged(nameof(RuntimeHealthSupported));
+        OnPropertyChanged(nameof(RuntimeHealthEnabled));
+        OnPropertyChanged(nameof(RuntimeHealthHealthy));
+        OnPropertyChanged(nameof(HealthIsActive));
+        OnPropertyChanged(nameof(HealthIsHealthy));
+        OnPropertyChanged(nameof(HealthIsFailing));
+        OnPropertyChanged(nameof(HealthStatusText));
+        OnPropertyChanged(nameof(HealthDetailsText));
+    }
+
+    private static async Task RunOnDispatcherAsync(Action action)
+    {
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            action();
+            return;
+        }
+
+        await dispatcher.InvokeAsync(action).Task.ConfigureAwait(false);
+    }
+
+    private async Task OnEventAsync(IpcEvent ipcEvent)
+    {
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null)
+        {
+            await HandleEventOnCurrentThreadAsync(ipcEvent).ConfigureAwait(false);
+            return;
+        }
+
+        await dispatcher.InvokeAsync(() => HandleEventOnCurrentThreadAsync(ipcEvent)).Task.Unwrap().ConfigureAwait(false);
+    }
+
+    private async Task HandleEventOnCurrentThreadAsync(IpcEvent ipcEvent)
+    {
+        try
+        {
+            if (ipcEvent.Type == IpcEvents.StatusChanged)
+            {
+                var status = ipcEvent.Payload.Deserialize<ConnectionStatus>(IpcService.SerializerOptions);
+                if (status is not null)
+                {
+                    _statusProfileName = status.ProfileName;
+                    ApplyStatus(status);
+                }
+            }
+            else if (ipcEvent.Type == IpcEvents.Traffic)
+            {
+                var status = ipcEvent.Payload.Deserialize<ConnectionStatus>(IpcService.SerializerOptions);
+                if (status is not null)
+                {
+                    ApplyTraffic(status);
+                }
+            }
+            else if (ipcEvent.Type == IpcEvents.ServersUpdated)
+            {
+                await _servers.RefreshAsync().ConfigureAwait(true);
+                ServersUpdated?.Invoke(this, EventArgs.Empty);
+            }
+            else if (ipcEvent.Type == IpcEvents.SourceUpdated)
+            {
+                SourceUpdated?.Invoke(this, EventArgs.Empty);
+            }
+            else if (ipcEvent.Type == IpcEvents.RulesUpdated)
+            {
+                await _programs.RefreshAsync().ConfigureAwait(true);
+                RulesUpdated?.Invoke(this, EventArgs.Empty);
+            }
+            else if (ipcEvent.Type == IpcEvents.Failover)
+            {
+                var sanitized = ExtractSafeText(ipcEvent.Payload);
+                if (!string.IsNullOrWhiteSpace(sanitized))
+                {
+                    LogReceived?.Invoke(this, sanitized);
+                    StatusMessage = sanitized;
+                }
+
+                await _servers.RefreshAsync().ConfigureAwait(true);
+                ServersUpdated?.Invoke(this, EventArgs.Empty);
+            }
+            else if (ipcEvent.Type == IpcEvents.Health)
+            {
+                var sanitized = ExtractSafeText(ipcEvent.Payload);
+                if (!string.IsNullOrWhiteSpace(sanitized))
+                {
+                    LogReceived?.Invoke(this, sanitized);
+                }
+
+                await RefreshRuntimeHealthAsync().ConfigureAwait(true);
+            }
+            else if (ipcEvent.Type == IpcEvents.Error)
+            {
+                var sanitized = ExtractSafeText(ipcEvent.Payload);
+                if (!string.IsNullOrWhiteSpace(sanitized))
+                {
+                    StatusMessage = sanitized;
+                }
+            }
+            else if (ipcEvent.Type == IpcEvents.Log)
+            {
+                var sanitized = ExtractSafeText(ipcEvent.Payload);
+                if (!string.IsNullOrWhiteSpace(sanitized))
+                {
+                    LogReceived?.Invoke(this, sanitized);
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // Некорректное событие не должно ломать polling fallback.
+        }
+    }
+
+    private static string ExtractSafeText(JsonElement payload)
+    {
+        var raw = payload.ValueKind switch
+        {
+            JsonValueKind.String => payload.GetString(),
+            JsonValueKind.Object when payload.TryGetProperty("message", out var message) => message.GetString(),
+            JsonValueKind.Object when payload.TryGetProperty("Message", out var message) => message.GetString(),
+            JsonValueKind.Object when payload.TryGetProperty("errorMessage", out var message) => message.GetString(),
+            _ => payload.ToString(),
+        };
+        return IpcService.Sanitize(raw) ?? string.Empty;
+    }
+
+    private async Task PollingLoopAsync(CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
+                var status = await _ipc.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+                if (status is not null)
+                {
+                    var dispatcher = System.Windows.Application.Current?.Dispatcher;
+                    if (dispatcher is null)
+                    {
+                        ApplyStatus(status);
+                    }
+                    else
+                    {
+                        await dispatcher.InvokeAsync(() =>
+                        {
+                            _statusProfileName = status.ProfileName;
+                            ApplyStatus(status);
+                        });
+                    }
+                }
+
+                await RefreshRuntimeHealthAsync(cancellationToken).ConfigureAwait(false);
+                OnPropertyChangedOnDispatcher(nameof(SessionDurationText));
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch
+            {
+                // Polling fallback: сервис может быть недоступен; UI остаётся живым.
+            }
+        }
+    }
+
+    private void OnPropertyChangedOnDispatcher(string propertyName)
+    {
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            OnPropertyChanged(propertyName);
+        }
+        else
+        {
+            _ = dispatcher.InvokeAsync(() => OnPropertyChanged(propertyName));
+        }
+    }
+
+    private async Task SaveSettingsAndServiceModeAsync(VpnConnectionMode mode)
+    {
+        try
+        {
+            await _settings.SaveAsync().ConfigureAwait(false);
+            await _ipc.SendAsync(IpcCommands.SetConnectionMode, mode.ToString(), CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Локальная настройка сохранена; сервис может быть временно недоступен.
+        }
+    }
+
+    public static string FriendlyError(string? errorCode, string? errorMessage)
+    {
+        var loc = LocalizationService.Instance;
+        var key = errorCode switch
+        {
+            nameof(TunnelFailureKind.AdminRequired) => "ErrorAdminRequired",
+            nameof(TunnelFailureKind.CoreMissing) => "ErrorCoreMissing",
+            nameof(TunnelFailureKind.WintunMissing) => "ErrorWintunMissing",
+            nameof(TunnelFailureKind.Conflict) => "ErrorConflict",
+            nameof(TunnelFailureKind.ServerNotFound) => "ErrorServerNotFound",
+            nameof(TunnelFailureKind.ServerCheckFailed) => "ErrorServerCheckFailed",
+            nameof(TunnelFailureKind.InvalidConfig) => "ErrorInvalidConfig",
+            nameof(TunnelFailureKind.CoreStartFailed) => "ErrorCoreStartFailed",
+            nameof(TunnelFailureKind.VerificationFailed) => "ErrorVerificationFailed",
+            nameof(TunnelFailureKind.Unauthorized) => "ErrorUnauthorized",
+            nameof(TunnelFailureKind.Unsupported) => "ErrorUnsupported",
+            nameof(TunnelFailureKind.RouteOrDnsFailed) => "ErrorRouteOrDnsFailed",
+            nameof(TunnelFailureKind.InvalidRequest) => "ErrorInvalidRequest",
+            nameof(TunnelFailureKind.Canceled) => "ErrorCanceled",
+            nameof(TunnelFailureKind.Canceled) + "Operation" => "OperationCanceled",
+            nameof(TunnelFailureKind.Internal) => "ErrorInternal",
+            _ => "OperationFailed",
+        };
+
+        var localized = loc.T(key);
+        var sanitized = IpcService.Sanitize(errorMessage);
+        return string.IsNullOrWhiteSpace(sanitized) ? localized : localized + " " + sanitized;
+    }
+
+    private bool CanConnect()
+    {
+        return !IsBusy
+            && (!string.IsNullOrWhiteSpace(SelectedServerId) || _servers.SelectedServer is not null);
+    }
+
+    private void NotifyCommandsChanged()
+    {
+        ConnectCommand.NotifyCanExecuteChanged();
+        ConnectBestCommand.NotifyCanExecuteChanged();
+        DisconnectCommand.NotifyCanExecuteChanged();
+        ReconnectCommand.NotifyCanExecuteChanged();
+        RefreshCommand.NotifyCanExecuteChanged();
+    }
+
+    private void Cancel()
+    {
+        _operationCts?.Cancel();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Cancel();
+        _operationCts?.Dispose();
+        _operationCts = null;
+
+        if (_pollingCts is not null)
+        {
+            await _pollingCts.CancelAsync().ConfigureAwait(false);
+            _pollingCts.Dispose();
+            _pollingCts = null;
+        }
+
+        if (_pollingTask is not null)
+        {
+            try
+            {
+                await _pollingTask.ConfigureAwait(false);
+            }
+            catch
+            {
+                // Shutdown.
+            }
+
+            _pollingTask = null;
+        }
+
+        if (_events is not null)
+        {
+            await _events.DisposeAsync().ConfigureAwait(false);
+            _events = null;
+        }
+    }
+}

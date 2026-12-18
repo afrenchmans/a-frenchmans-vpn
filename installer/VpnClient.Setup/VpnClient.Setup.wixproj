@@ -1,0 +1,16 @@
+<Project Sdk="WixToolset.Sdk/4.0.5">
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Util.wixext" Version="4.0.5" />
+  </ItemGroup>
+  <PropertyGroup>
+    <OutputType>Package</OutputType>
+    <OutputName>FrenchmansVpn</OutputName>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">1.0.0</ProductVersion>
+    <PackageVersion>$(ProductVersion)</PackageVersion>
+    <AppPublishDir Condition="'$(AppPublishDir)' == ''">$(MSBuildProjectDirectory)\..\..\artifacts\publish\win-x64\app</AppPublishDir>
+    <AppIconPath Condition="'$(AppIconPath)' == ''">$(MSBuildProjectDirectory)\..\..\src\VpnClient.UI\Resources\vpn-logo.ico</AppIconPath>
+    <DefineConstants>ProductVersion=$(ProductVersion);AppPublishDir=$(AppPublishDir);AppIconPath=$(AppIconPath)</DefineConstants>
+    <!-- WiX v4 does not expose File@Language; suppress only ICE60, retain all other validation. -->
+    <SuppressIces>ICE60</SuppressIces>
+  </PropertyGroup>
+</Project>

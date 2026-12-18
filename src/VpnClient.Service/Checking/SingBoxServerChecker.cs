@@ -1,0 +1,227 @@
+using System.Net;
+using System.Net.Sockets;
+using VpnClient.Core.Checking;
+using VpnClient.Core.Models;
+using VpnClient.Core.SingBox;
+using VpnClient.Service.CoreProcess;
+
+namespace VpnClient.Service.Checking;
+
+public sealed class SingBoxServerChecker(
+    SingBoxOptions coreOptions,
+    ServerCheckOptions checkOptions,
+    ITcpHandshakeChecker tcpChecker,
+    IProxyHttpChecker proxyChecker) : IServerChecker
+{
+    public async Task<CheckResult> CheckAsync(ServerConfig server, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        var checkedAt = DateTimeOffset.UtcNow;
+        var tcp = await tcpChecker.CheckAsync(server.Host, server.Port, checkOptions.ConnectTimeout, cancellationToken).ConfigureAwait(false);
+        var tcpConnected = tcp.Connected;
+
+        var localPort = GetFreeLoopbackPort();
+        var localProxy = new Uri($"http://127.0.0.1:{localPort}");
+        var temporaryRuntime = Path.Combine(coreOptions.RuntimeDirectory, "probes", Guid.NewGuid().ToString("N"));
+        var rendered = SingBoxConfigRenderer.RenderProbe(server, localPort);
+
+        ProxyHttpCheckResult? proxy = null;
+        CheckFailureKind failureKind = tcpConnected ? CheckFailureKind.None : tcp.FailureKind;
+        string? error = tcp.ErrorSanitized;
+        double? downloadKbps = null;
+        double? uploadKbps = null;
+
+        try
+        {
+            var processOptions = coreOptions with
+            {
+                WorkingDirectory = Path.Combine(temporaryRuntime, "work"),
+                RuntimeDirectory = temporaryRuntime,
+                RequireWintun = false,
+                CheckTimeout = checkOptions.ConnectTimeout + TimeSpan.FromSeconds(5),
+                StopTimeout = TimeSpan.FromSeconds(3),
+            };
+            Directory.CreateDirectory(processOptions.WorkingDirectory);
+            await using var core = new SingBoxProcess(processOptions);
+            await core.StartAsync(rendered, requireWintun: false, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            proxy = await WaitForProxyVerificationAsync(localProxy, checkOptions.RequestTimeout, cancellationToken).ConfigureAwait(false);
+            if (!proxy.IsHttp204)
+            {
+                failureKind = proxy.FailureKind == CheckFailureKind.None ? CheckFailureKind.UnexpectedStatus : proxy.FailureKind;
+                error = proxy.ErrorSanitized;
+            }
+            else
+            {
+                if (checkOptions.CheckSpeed)
+                {
+                    var downloadUrl = checkOptions.DownloadSpeedUrl ?? checkOptions.VerificationUrl;
+                    var download = await proxyChecker.CheckDownloadSpeedAsync(
+                        downloadUrl,
+                        localProxy,
+                        checkOptions.SpeedSampleBytes,
+                        checkOptions.SpeedTimeout,
+                        cancellationToken).ConfigureAwait(false);
+                    if (download.Success)
+                    {
+                        downloadKbps = download.SpeedKbps;
+                    }
+                }
+
+                if (checkOptions.CheckUpload && checkOptions.UploadSpeedUrl is not null)
+                {
+                    var upload = await proxyChecker.CheckUploadSpeedAsync(
+                        checkOptions.UploadSpeedUrl,
+                        localProxy,
+                        checkOptions.SpeedSampleBytes,
+                        checkOptions.SpeedTimeout,
+                        cancellationToken).ConfigureAwait(false);
+                    if (upload.Success)
+                    {
+                        uploadKbps = upload.SpeedKbps;
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            failureKind = ex switch
+            {
+                FileNotFoundException => CheckFailureKind.ProxyUnavailable,
+                NotSupportedException => CheckFailureKind.Unsupported,
+                FormatException => CheckFailureKind.Unsupported,
+                InvalidOperationException => CheckFailureKind.RequestFailed,
+                _ => CheckFailureKind.RequestFailed,
+            };
+            error = ex switch
+            {
+                FileNotFoundException => "sing-box or required runtime file was not found.",
+                NotSupportedException => "Server transport/protocol is not supported.",
+                FormatException => "Invalid server configuration.",
+                InvalidOperationException => "sing-box failed to start or rejected generated configuration.",
+                _ => "Real server check failed.",
+            };
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(temporaryRuntime))
+                {
+                    Directory.Delete(temporaryRuntime, recursive: true);
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+
+        var proxyConnected = proxy?.IsHttp204 == true;
+        var success = tcpConnected && proxyConnected;
+        if (success)
+        {
+            failureKind = CheckFailureKind.None;
+            error = null;
+        }
+        else if (proxyConnected && !tcpConnected)
+        {
+            failureKind = tcp.FailureKind == CheckFailureKind.None ? CheckFailureKind.TcpConnect : tcp.FailureKind;
+            error = tcp.ErrorSanitized ?? "TCP handshake failed.";
+        }
+
+        return new CheckResult
+        {
+            ServerId = server.Id,
+            CheckedAt = checkedAt,
+            TcpConnected = tcpConnected,
+            ProxyHttp204Connected = proxyConnected,
+            Success = success,
+            TcpLatencyMs = tcp.LatencyMs,
+            ProxyLatencyMs = proxy?.LatencyMs,
+            LatencyMs = proxy?.LatencyMs ?? tcp.LatencyMs,
+            ConnectMs = proxy?.ConnectMs ?? tcp.LatencyMs,
+            FirstByteMs = proxy?.FirstByteMs,
+            DownloadKbps = downloadKbps,
+            UploadKbps = uploadKbps,
+            HttpStatus = proxy?.HttpStatus,
+            FailureKind = failureKind,
+            ErrorSanitized = error,
+        };
+    }
+
+    public async Task<IReadOnlyList<CheckResult>> CheckManyAsync(IEnumerable<ServerConfig> servers, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(servers);
+        var list = servers.DistinctBy(static server => server.Id).ToList();
+        if (list.Count == 0)
+        {
+            return [];
+        }
+
+        using var gate = new SemaphoreSlim(Math.Max(1, checkOptions.MaxConcurrency), Math.Max(1, checkOptions.MaxConcurrency));
+        var tasks = list.Select(async server =>
+        {
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return await CheckAsync(server, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                return CheckResult.Failed(server.Id, CheckFailureKind.RequestFailed, "Real server check failed.", tcpConnected: false);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }).ToList();
+        return await Task.WhenAll(tasks).ConfigureAwait(false);
+    }
+
+    private async Task<ProxyHttpCheckResult> WaitForProxyVerificationAsync(Uri localProxy, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var verificationUrl = checkOptions.VerificationUrl;
+        var deadline = DateTimeOffset.UtcNow + timeout + TimeSpan.FromSeconds(3);
+        ProxyHttpCheckResult? last = null;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var remaining = deadline - DateTimeOffset.UtcNow;
+            var attempt = remaining < TimeSpan.FromSeconds(3) ? remaining : TimeSpan.FromSeconds(3);
+            if (attempt <= TimeSpan.Zero)
+            {
+                break;
+            }
+
+            last = await proxyChecker.CheckHttp204Async(verificationUrl, localProxy, attempt, cancellationToken).ConfigureAwait(false);
+            if (last.IsHttp204)
+            {
+                return last;
+            }
+
+            await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+        }
+
+        return last ?? new ProxyHttpCheckResult { FailureKind = CheckFailureKind.Timeout, ErrorSanitized = "Check timed out." };
+    }
+
+    private static int GetFreeLoopbackPort()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
+    }
+}

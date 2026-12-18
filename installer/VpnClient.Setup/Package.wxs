@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix
+    xmlns="http://wixtoolset.org/schemas/v4/wxs"
+    xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+    <Package
+        Name="FrenchmansVpn"
+        Manufacturer="FrenchmansVpn"
+        Version="$(var.ProductVersion)"
+        UpgradeCode="7F46D47E-2DB7-4BF7-A36B-4FA69A5E7C31"
+        ProductCode="{1BABFBE8-A7F3-4E4F-9635-07C00E75763F}"
+        Scope="perMachine"
+        Language="1033">
+        <SummaryInformation Description="FrenchmansVpn for Windows" Manufacturer="FrenchmansVpn"/>
+        <MajorUpgrade DowngradeErrorMessage="A newer version of FrenchmansVpn is already installed."/>
+        <Icon Id="AppIcon.ico" SourceFile="$(var.AppIconPath)"/>
+        <Property Id="ARPPRODUCTICON" Value="AppIcon.ico"/>
+        <MediaTemplate EmbedCab="yes"/>
+
+        <Feature Id="ProductFeature" Title="FrenchmansVpn" Level="1">
+            <ComponentGroupRef Id="AppFiles"/>
+            <ComponentRef Id="ServiceExecutable"/>
+            <ComponentRef Id="StartMenuShortcut"/>
+        </Feature>
+
+        <CustomAction
+            Id="UninstallCleanup"
+            FileRef="VpnClientServiceExe"
+            ExeCommand="uninstall-cleanup"
+            Execute="deferred"
+            Impersonate="no"
+            Return="check"/>
+
+        <InstallExecuteSequence>
+            <Custom
+                Action="UninstallCleanup"
+                After="StopServices"
+                Condition="REMOVE=&quot;ALL&quot;"/>
+        </InstallExecuteSequence>
+    </Package>
+
+    <Fragment>
+        <StandardDirectory Id="ProgramFiles64Folder">
+            <Directory Id="INSTALLFOLDER" Name="VpnClient"/>
+        </StandardDirectory>
+
+        <StandardDirectory Id="ProgramMenuFolder">
+            <Directory Id="ApplicationProgramsFolder" Name="FrenchmansVpn"/>
+        </StandardDirectory>
+
+        <Component Id="ServiceExecutable" Guid="C04BCF43-F50C-48E5-9A6D-CA15D509E66B" Directory="INSTALLFOLDER">
+            <File
+                Id="VpnClientServiceExe"
+                Source="$(var.AppPublishDir)\VpnClient.Service.exe"
+                KeyPath="yes"/>
+            <ServiceInstall
+                Id="VpnClientService"
+                Name="VpnClient.Service"
+                DisplayName="FrenchmansVpn Service"
+                Description="Secure local VPN service for FrenchmansVpn. UI runs without administrator rights."
+                Type="ownProcess"
+                Start="auto"
+                ErrorControl="normal"
+                Account="LocalSystem"
+                Vital="yes"/>
+            <ServiceControl
+                Id="VpnClientServiceControl"
+                Name="VpnClient.Service"
+                Start="install"
+                Stop="uninstall"
+                Remove="uninstall"
+                Wait="yes"/>
+            <util:ServiceConfig
+                ServiceName="VpnClient.Service"
+                FirstFailureActionType="restart"
+                SecondFailureActionType="restart"
+                ThirdFailureActionType="restart"
+                RestartServiceDelayInSeconds="5"
+                ResetPeriodInDays="1"/>
+        </Component>
+
+        <Component Id="StartMenuShortcut" Guid="D68535D0-7964-4CC5-B49D-834A05A21CF7" Directory="ApplicationProgramsFolder">
+            <Shortcut
+                Id="ApplicationShortcut"
+                Name="FrenchmansVpn"
+                Target="[INSTALLFOLDER]FrenchmansVpn.exe"
+                WorkingDirectory="INSTALLFOLDER"/>
+            <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall"/>
+            <RegistryValue
+                Root="HKCU"
+                Key="Software\VpnClient\Installer"
+                Name="Shortcut"
+                Type="integer"
+                Value="1"
+                KeyPath="yes"/>
+        </Component>
+    </Fragment>
+</Wix>

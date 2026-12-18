@@ -1,0 +1,86 @@
+using VpnClient.Core.Models;
+
+namespace VpnClient.Core.Checking;
+
+public sealed record ServerCheckOptions
+{
+    public Uri VerificationUrl { get; init; } = new("https://www.gstatic.com/generate_204");
+
+    public Uri? ProxyUri { get; init; }
+
+    public Func<ServerConfig, Uri?>? ProxyResolver { get; init; }
+
+    public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(3);
+
+    public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(8);
+
+    public TimeSpan SpeedTimeout { get; init; } = TimeSpan.FromSeconds(15);
+
+    public TimeSpan OverallTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    public int MaxConcurrency { get; init; } = 8;
+
+    public bool CheckSpeed { get; init; } = true;
+
+    public bool CheckUpload { get; init; }
+
+    public Uri? DownloadSpeedUrl { get; init; }
+
+    public Uri? UploadSpeedUrl { get; init; }
+
+    public int SpeedSampleBytes { get; init; } = 512 * 1024;
+
+    public string? SourceName { get; init; }
+
+    public void Validate()
+    {
+        if (ConnectTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(ConnectTimeout));
+        }
+
+        if (RequestTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(RequestTimeout));
+        }
+
+        if (SpeedTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(SpeedTimeout));
+        }
+
+        if (OverallTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(OverallTimeout));
+        }
+
+        if (MaxConcurrency <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(MaxConcurrency));
+        }
+
+        if (SpeedSampleBytes <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(SpeedSampleBytes));
+        }
+
+        ValidateHttpUri(VerificationUrl, nameof(VerificationUrl));
+        if (DownloadSpeedUrl is not null)
+        {
+            ValidateHttpUri(DownloadSpeedUrl, nameof(DownloadSpeedUrl));
+        }
+
+        if (UploadSpeedUrl is not null)
+        {
+            ValidateHttpUri(UploadSpeedUrl, nameof(UploadSpeedUrl));
+        }
+    }
+
+    private static void ValidateHttpUri(Uri uri, string name)
+    {
+        if (!uri.IsAbsoluteUri || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new ArgumentException("Only HTTP/HTTPS check URLs are supported.", name);
+        }
+    }
+}

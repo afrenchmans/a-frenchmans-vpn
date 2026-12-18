@@ -1,0 +1,252 @@
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using VpnClient.Contracts;
+using VpnClient.Core.Checking;
+
+namespace VpnClient.UI.ViewModels;
+
+public sealed class ServerItemViewModel : ObservableObject
+{
+    private bool _isFavorite;
+    private int? _latencyMs;
+    private DateTimeOffset? _lastCheckedAt;
+    private DateTimeOffset? _lastSuccessAt;
+    private string? _lastError;
+    private double? _downloadKbps;
+    private double? _uploadKbps;
+
+    public required string Id { get; init; }
+
+    public required string DisplayName { get; init; }
+
+    public required string Protocol { get; init; }
+
+    public required string Host { get; init; }
+
+    public required int Port { get; init; }
+
+    public string? Country { get; init; }
+
+    public string? Source { get; init; }
+
+    public bool IsEnabled { get; init; } = true;
+
+    public ObservableCollection<CheckResult> History { get; } = [];
+
+    public bool IsFavorite
+    {
+        get => _isFavorite;
+        set => SetProperty(ref _isFavorite, value);
+    }
+
+    public int? LatencyMs
+    {
+        get => _latencyMs;
+        private set => SetProperty(ref _latencyMs, value);
+    }
+
+    public DateTimeOffset? LastCheckedAt
+    {
+        get => _lastCheckedAt;
+        private set => SetProperty(ref _lastCheckedAt, value);
+    }
+
+    public DateTimeOffset? LastSuccessAt
+    {
+        get => _lastSuccessAt;
+        private set => SetProperty(ref _lastSuccessAt, value);
+    }
+
+    public string? LastError
+    {
+        get => _lastError;
+        private set => SetProperty(ref _lastError, value);
+    }
+
+    public double? DownloadKbps
+    {
+        get => _downloadKbps;
+        private set => SetProperty(ref _downloadKbps, value);
+    }
+
+    public double? UploadKbps
+    {
+        get => _uploadKbps;
+        private set => SetProperty(ref _uploadKbps, value);
+    }
+
+    public bool IsWorking => LastCheckedAt is not null
+        && LastSuccessAt is not null
+        && LastSuccessAt.Value >= LastCheckedAt.Value;
+
+    public bool IsFailed => LastCheckedAt is not null && !IsWorking;
+
+    public string WorkingText
+    {
+        get
+        {
+            if (LastCheckedAt is null)
+            {
+                return Services.LocalizationService.Instance.T("RiskNoChecks");
+            }
+
+            return IsWorking
+                ? Services.LocalizationService.Instance.T("Working")
+                : Services.LocalizationService.Instance.T("RiskCheckFailed");
+        }
+    }
+
+    public static IOrderedEnumerable<ServerItemViewModel> OrderForDisplay(IEnumerable<ServerItemViewModel> servers)
+    {
+        ArgumentNullException.ThrowIfNull(servers);
+        return servers
+            .OrderByDescending(static server => server.IsWorking)
+            .ThenByDescending(static server => server.IsFavorite)
+            .ThenBy(static server => server.LatencyMs ?? int.MaxValue)
+            .ThenBy(static server => server.DisplayName, StringComparer.OrdinalIgnoreCase);
+    }
+
+    public string PingText => LatencyMs is null ? "—" : $"{LatencyMs} ms";
+
+    public string SpeedText
+    {
+        get
+        {
+            if (DownloadKbps is null && UploadKbps is null)
+            {
+                return "—";
+            }
+
+            return $"↓ {Formatting.FormatKbps(DownloadKbps)}  ↑ {Formatting.FormatKbps(UploadKbps)}";
+        }
+    }
+
+    public string ChecksText
+    {
+        get
+        {
+            if (History.Count == 0 && LastCheckedAt is null)
+            {
+                return "—";
+            }
+
+            var ok = History.Count(static result => result.Success);
+            return $"{ok}/{Math.Max(History.Count, 1)}; {LastCheckedAt?.ToLocalTime():g}";
+        }
+    }
+
+    public string RiskBadgesText
+    {
+        get
+        {
+            var badges = RiskBadges;
+            return badges.Count == 0 ? "—" : string.Join("; ", badges);
+        }
+    }
+
+    public IReadOnlyList<string> RiskBadges
+    {
+        get
+        {
+            var loc = Services.LocalizationService.Instance;
+            var badges = new List<string>();
+            if (LastCheckedAt is null)
+            {
+                badges.Add(loc.T("RiskNoChecks"));
+            }
+            else if (!string.IsNullOrWhiteSpace(LastError) || History.LastOrDefault() is { Success: false })
+            {
+                badges.Add(loc.T("RiskCheckFailed"));
+            }
+
+            if (LatencyMs is > 300)
+            {
+                badges.Add(loc.T("RiskSlow"));
+            }
+
+            if (string.IsNullOrWhiteSpace(Source))
+            {
+                badges.Add(loc.T("RiskUnknownSource"));
+            }
+            else if (Source.Contains("public", StringComparison.OrdinalIgnoreCase)
+                     || Source.Contains("публич", StringComparison.OrdinalIgnoreCase)
+                     || Source.Contains("free", StringComparison.OrdinalIgnoreCase))
+            {
+                badges.Add(loc.T("RiskPublicServer"));
+            }
+
+            if (string.Equals(Protocol, "VLess", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(Protocol, "VMess", StringComparison.OrdinalIgnoreCase))
+            {
+                // UI-честность: TLS/ECH/Reality не передаются в ServerSummary; не выдаём предположение за факт.
+                // Отображаем только проверяемые бейджи.
+            }
+
+            return badges;
+        }
+    }
+
+    public static ServerItemViewModel FromSummary(ServerSummary summary, ServerItemViewModel? previous = null)
+    {
+        var item = new ServerItemViewModel
+        {
+            Id = summary.Id,
+            DisplayName = string.IsNullOrWhiteSpace(summary.DisplayName) ? summary.Host : summary.DisplayName,
+            Protocol = summary.Protocol,
+            Host = summary.Host,
+            Port = summary.Port,
+            Country = summary.Country,
+            Source = summary.Source,
+            IsEnabled = summary.IsEnabled,
+            IsFavorite = summary.IsFavorite,
+        };
+        item._latencyMs = summary.LatencyMs ?? previous?._latencyMs;
+        item._lastCheckedAt = summary.LastCheckedAt ?? previous?._lastCheckedAt;
+        item._lastSuccessAt = summary.LastSuccessAt ?? previous?._lastSuccessAt;
+        item._lastError = summary.LastError ?? previous?._lastError;
+        item._downloadKbps = previous?._downloadKbps;
+        item._uploadKbps = previous?._uploadKbps;
+        if (previous is not null)
+        {
+            foreach (var result in previous.History.TakeLast(50))
+            {
+                item.History.Add(result);
+            }
+        }
+
+        return item;
+    }
+
+    public void ApplyCheck(CheckResult result)
+    {
+        LatencyMs = result.LatencyMs;
+        LastCheckedAt = result.CheckedAt;
+        if (result.Success)
+        {
+            LastSuccessAt = result.CheckedAt;
+        }
+
+        LastError = result.ErrorSanitized;
+        DownloadKbps = result.DownloadKbps;
+        UploadKbps = result.UploadKbps;
+        History.Add(result);
+        while (History.Count > 50)
+        {
+            History.RemoveAt(0);
+        }
+
+        RaiseDerivedChanged();
+    }
+
+    public void RaiseDerivedChanged()
+    {
+        OnPropertyChanged(nameof(IsWorking));
+        OnPropertyChanged(nameof(IsFailed));
+        OnPropertyChanged(nameof(WorkingText));
+        OnPropertyChanged(nameof(PingText));
+        OnPropertyChanged(nameof(SpeedText));
+        OnPropertyChanged(nameof(ChecksText));
+        OnPropertyChanged(nameof(RiskBadges));
+        OnPropertyChanged(nameof(RiskBadgesText));
+    }
+}

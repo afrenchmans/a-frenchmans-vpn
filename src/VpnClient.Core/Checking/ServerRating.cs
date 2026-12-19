@@ -31,6 +31,15 @@ public sealed record ServerRatingOptions
 
     public double UploadSpeedTargetKbps { get; init; } = 5_000;
 
+    /// <summary>Weight multiplier for each older check when calculating reliability (1 = equal weight).</summary>
+    public double RecencyDecay { get; init; } = 0.8;
+
+    /// <summary>Latency jitter (ms) at which the stability consistency factor halves.</summary>
+    public double JitterToleranceMs { get; init; } = 200;
+
+    /// <summary>Stability multiplier applied for each consecutive failure at the newest end of history.</summary>
+    public double ConsecutiveFailureMultiplier { get; init; } = 0.5;
+
     /// <summary>
     /// Bounds how many candidates a checked best-server lookup probes. The full candidate
     /// list is still ranked and kept for failover; only the live check pass is capped so
@@ -50,6 +59,21 @@ public sealed record ServerRatingOptions
         if (MinimumSamplesForConfidence <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(MinimumSamplesForConfidence));
+        }
+
+        if (RecencyDecay is <= 0 or > 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(RecencyDecay));
+        }
+
+        if (JitterToleranceMs <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(JitterToleranceMs));
+        }
+
+        if (ConsecutiveFailureMultiplier is <= 0 or > 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(ConsecutiveFailureMultiplier));
         }
 
         if (MaxServersToCheck <= 0)
@@ -106,7 +130,14 @@ public sealed record ServerRating
 
     public DateTimeOffset? LastSuccessAt { get; init; }
 
-    public bool IsReachable => RecentSuccesses > 0;
+    /// <summary>True when the newest recorded check succeeded.</summary>
+    public bool LatestCheckSucceeded { get; init; }
+
+    /// <summary>Average probe success ratio across checks that recorded stability probes (1 when not measured).</summary>
+    public double ProbeSuccessRate { get; init; } = 1.0;
+
+    /// <summary>A server is reachable only when its newest check passed and it has at least one recent success.</summary>
+    public bool IsReachable => RecentSuccesses > 0 && LatestCheckSucceeded;
 }
 
 public static class ServerRatingCalculator
@@ -129,8 +160,9 @@ public static class ServerRatingCalculator
         var attempts = recent.Count;
         var successRate = attempts == 0 ? 0 : successes / (double)attempts;
         var confidence = attempts == 0 ? 0 : Math.Min(1.0, attempts / (double)settings.MinimumSamplesForConfidence);
+        var latestCheckSucceeded = attempts > 0 && recent[0].Success;
         var consecutiveFailures = 0;
-        foreach (var result in recent.OrderByDescending(static result => result.CheckedAt))
+        foreach (var result in recent)
         {
             if (result.Success)
             {
@@ -153,11 +185,51 @@ public static class ServerRatingCalculator
             .OrderBy(static result => result.CheckedAt)
             .Select(static result => (double)result.LatencyMs!.Value)
             .ToList();
-        var jitter = Jitter(chronologicalLatencySamples);
+        var intraCheckJitters = recent
+            .Where(static result => result.Success && result.JitterMs is >= 0)
+            .Select(static result => result.JitterMs!.Value)
+            .ToList();
+        var jitter = intraCheckJitters.Count > 0
+            ? Median(intraCheckJitters)
+            : Jitter(chronologicalLatencySamples);
         var latencyScore = p50 is null ? 0 : Clamp(100.0 - p50.Value / settings.MaxLatencyMs * 100.0, 0, 100);
 
-        // Bayesian smoothing prevents one lucky check from outranking stable history.
-        var stabilityScore = attempts == 0 ? 0 : (successes + 1.0) / (attempts + 2.0) * 100.0;
+        // Recency-weighted success probability with Bayesian smoothing; recent failures
+        // and repeated consecutive failures heavily demote quality.
+        var weightedSuccessTotal = 0.0;
+        var weightTotal = 0.0;
+        var probeWeightTotal = 0.0;
+        var probeSuccessWeight = 0.0;
+        for (var index = 0; index < recent.Count; index++)
+        {
+            var weight = Math.Pow(settings.RecencyDecay, index);
+            var result = recent[index];
+            weightTotal += weight;
+            if (result.Success)
+            {
+                weightedSuccessTotal += weight;
+            }
+
+            if (result.ProbeCount is > 0 && result.ProbeSuccessCount is { } probeSuccesses)
+            {
+                var probeRate = Clamp(probeSuccesses / (double)result.ProbeCount.Value, 0, 1);
+                probeWeightTotal += weight;
+                probeSuccessWeight += weight * probeRate;
+            }
+        }
+
+        var probeSuccessRate = probeWeightTotal > 0 ? probeSuccessWeight / probeWeightTotal : 1.0;
+        var jitterConsistency = jitter is null ? 1.0 : 1.0 / (1.0 + jitter.Value / settings.JitterToleranceMs);
+        var stabilityScore = attempts == 0
+            ? 0
+            : Clamp(
+                100.0
+                    * ((weightedSuccessTotal + 0.5) / (weightTotal + 1.0))
+                    * Math.Pow(settings.ConsecutiveFailureMultiplier, consecutiveFailures)
+                    * probeSuccessRate
+                    * jitterConsistency,
+                0,
+                100);
 
         var downloadSamples = recent
             .Where(static result => result.Success && result.DownloadKbps is > 0)
@@ -181,15 +253,19 @@ public static class ServerRatingCalculator
             (null, { } upload) => upload,
             ({ } download, { } upload) => (download + upload) / 2.0,
         };
+        var hasSpeed = downloadScore is not null || uploadScore is not null;
+
+        // Redistribute the speed weight when speed was not measured so that an
+        // unmeasured speed cannot cap an otherwise verified server's score.
+        var totalWeight = settings.Weights.Latency + settings.Weights.Stability + (hasSpeed ? settings.Weights.Speed : 0);
+        var weightedScore = latencyScore * settings.Weights.Latency
+            + stabilityScore * settings.Weights.Stability
+            + (hasSpeed ? speedScore * settings.Weights.Speed : 0);
+        var rawScore = totalWeight > 0 ? weightedScore / totalWeight : 0;
 
         var riskPenalty = RiskPenalty(server);
-        var rawScore = latencyScore * settings.Weights.Latency
-            + speedScore * settings.Weights.Speed
-            + stabilityScore * settings.Weights.Stability
-            - riskPenalty;
-
         // Failed/no-check servers cannot outrank verified servers merely because components are zero.
-        var score = attempts == 0 || successes == 0 ? 0 : Clamp(rawScore, 0, 100);
+        var score = attempts == 0 || successes == 0 ? 0 : Clamp(rawScore - riskPenalty, 0, 100);
         var lastSuccess = recent.FirstOrDefault(static result => result.Success)?.CheckedAt;
 
         return new ServerRating
@@ -213,6 +289,8 @@ public static class ServerRatingCalculator
             UploadKbps = Median(uploadSamples),
             LastCheckedAt = recent.FirstOrDefault()?.CheckedAt,
             LastSuccessAt = lastSuccess,
+            LatestCheckSucceeded = latestCheckSucceeded,
+            ProbeSuccessRate = probeSuccessRate,
         };
     }
 

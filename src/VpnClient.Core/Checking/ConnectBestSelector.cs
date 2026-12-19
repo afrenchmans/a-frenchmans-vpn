@@ -98,8 +98,10 @@ public sealed class ConnectBestSelector
             .Select(server => new RankedServer { Server = server, Rating = ratings[server.Id] })
             .ToList();
 
-        var reachable = ranked.Where(static item => item.Rating.RecentSuccesses > 0).ToList();
-        var unreachable = ranked.Where(static item => item.Rating.RecentSuccesses == 0).ToList();
+        // A server whose newest check failed must not be selected as best even if older
+        // history contains successes; working servers are kept first for failover.
+        var reachable = ranked.Where(static item => item.Rating.IsReachable).ToList();
+        var unreachable = ranked.Where(static item => !item.Rating.IsReachable).ToList();
         var failoverOrder = reachable.Concat(unreachable).ToList();
         var best = reachable.FirstOrDefault()?.Server;
 
@@ -146,7 +148,8 @@ public sealed class ConnectBestSelector
     /// <summary>
     /// Live checks are expensive (each probe starts its own sing-box), so only the most
     /// promising candidates are probed: favorites, then recently verified servers,
-    /// then the most recently checked ones.
+    /// then the most recently checked ones. A server with a recent failure has an older
+    /// LastSuccessAt and therefore ranks below currently working servers.
     /// </summary>
     private static IEnumerable<ServerConfig> OrderForLiveCheck(IEnumerable<ServerConfig> servers)
     {

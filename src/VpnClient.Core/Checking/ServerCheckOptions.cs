@@ -16,9 +16,15 @@ public sealed record ServerCheckOptions
 
     public TimeSpan SpeedTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
-    public TimeSpan OverallTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan OverallTimeout { get; init; } = TimeSpan.FromSeconds(45);
 
     public int MaxConcurrency { get; init; } = 8;
+
+    /// <summary>
+    /// Total HTTP verification probes per successful check (the first verification
+    /// plus follow-up probes). More than one probe measures stability and jitter.
+    /// </summary>
+    public int StabilityProbes { get; init; } = 3;
 
     public bool CheckSpeed { get; init; } = true;
 
@@ -57,6 +63,11 @@ public sealed record ServerCheckOptions
         if (MaxConcurrency <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(MaxConcurrency));
+        }
+
+        if (StabilityProbes is <= 0 or > 10)
+        {
+            throw new ArgumentOutOfRangeException(nameof(StabilityProbes));
         }
 
         if (SpeedSampleBytes <= 0)

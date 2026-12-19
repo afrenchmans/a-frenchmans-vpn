@@ -26,6 +26,25 @@ public sealed class DefaultSourceSeederTests
     }
 
     [Fact]
+    public void CatalogStartsWithIgareckRussiaCollection()
+    {
+        var firstTwo = DefaultSourceCatalog.FreePublicSources.Take(2).ToArray();
+
+        Assert.Collection(
+            firstTwo,
+            first =>
+            {
+                Assert.Equal("builtin-free-igareck-ru-vless", first.Id);
+                Assert.Equal("https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_VLESS_RUS.txt", first.Url);
+            },
+            second =>
+            {
+                Assert.Equal("builtin-free-igareck-ru-all", second.Id);
+                Assert.Equal("https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_SS+All_RUS.txt", second.Url);
+            });
+    }
+
+    [Fact]
     public async Task SeedsFreePublicSourcesOnceAndKeepsThemRemovedAfterUserDeletes()
     {
         var directory = CreateTempDirectory();

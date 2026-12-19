@@ -1,8 +1,9 @@
 namespace VpnClient.Core.Checking;
 
 /// <summary>
-/// Background server checking policy. Successful servers are rechecked less often
-/// than failed ones so the list stays fresh without probing every node constantly.
+/// Background server checking policy. Working servers are rechecked regularly
+/// (30 minutes by default) so their quality data stays fresh, while failing
+/// servers are retried less often (120 minutes) to avoid wasting probes.
 /// </summary>
 public sealed record ServerAutoCheckOptions
 {

@@ -47,7 +47,8 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
 
             await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             await ExecuteAsync(connection, SchemaSql, cancellationToken).ConfigureAwait(false);
-            await ExecuteAsync(connection, "PRAGMA user_version=2;", cancellationToken).ConfigureAwait(false);
+            await EnsureProbeColumnsAsync(connection, cancellationToken).ConfigureAwait(false);
+            await ExecuteAsync(connection, "PRAGMA user_version=3;", cancellationToken).ConfigureAwait(false);
             _initialized = true;
         }
         finally
@@ -101,11 +102,13 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
                         INSERT INTO check_history (
                             server_id, checked_at, tcp_connected, proxy_http204_connected, success,
                             tcp_latency_ms, proxy_latency_ms, latency_ms, connect_ms, first_byte_ms,
-                            download_kbps, upload_kbps, jitter_ms, http_status, failure_kind, error_sanitized)
+                            download_kbps, upload_kbps, jitter_ms, probe_count, probe_success_count,
+                            http_status, failure_kind, error_sanitized)
                         VALUES (
                             @server_id, @checked_at, @tcp_connected, @proxy_http204_connected, @success,
                             @tcp_latency_ms, @proxy_latency_ms, @latency_ms, @connect_ms, @first_byte_ms,
-                            @download_kbps, @upload_kbps, @jitter_ms, @http_status, @failure_kind, @error_sanitized);
+                            @download_kbps, @upload_kbps, @jitter_ms, @probe_count, @probe_success_count,
+                            @http_status, @failure_kind, @error_sanitized);
                         """;
                     AddCommonParameters(history, result, checkedAt, safeError);
                     await history.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -119,11 +122,13 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
                         INSERT INTO checks (
                             server_id, checked_at, tcp_connected, proxy_http204_connected, success,
                             tcp_latency_ms, proxy_latency_ms, latency_ms, connect_ms, first_byte_ms,
-                            download_kbps, upload_kbps, jitter_ms, http_status, failure_kind, error_sanitized)
+                            download_kbps, upload_kbps, jitter_ms, probe_count, probe_success_count,
+                            http_status, failure_kind, error_sanitized)
                         VALUES (
                             @server_id, @checked_at, @tcp_connected, @proxy_http204_connected, @success,
                             @tcp_latency_ms, @proxy_latency_ms, @latency_ms, @connect_ms, @first_byte_ms,
-                            @download_kbps, @upload_kbps, @jitter_ms, @http_status, @failure_kind, @error_sanitized)
+                            @download_kbps, @upload_kbps, @jitter_ms, @probe_count, @probe_success_count,
+                            @http_status, @failure_kind, @error_sanitized)
                         ON CONFLICT(server_id) DO UPDATE SET
                             checked_at=excluded.checked_at,
                             tcp_connected=excluded.tcp_connected,
@@ -137,6 +142,8 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
                             download_kbps=excluded.download_kbps,
                             upload_kbps=excluded.upload_kbps,
                             jitter_ms=excluded.jitter_ms,
+                            probe_count=excluded.probe_count,
+                            probe_success_count=excluded.probe_success_count,
                             http_status=excluded.http_status,
                             failure_kind=excluded.failure_kind,
                             error_sanitized=excluded.error_sanitized;
@@ -304,6 +311,8 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
         AddNullableDouble(command, "@download_kbps", result.DownloadKbps);
         AddNullableDouble(command, "@upload_kbps", result.UploadKbps);
         AddNullableDouble(command, "@jitter_ms", result.JitterMs);
+        AddNullableInt(command, "@probe_count", result.ProbeCount);
+        AddNullableInt(command, "@probe_success_count", result.ProbeSuccessCount);
         AddNullableInt(command, "@http_status", result.HttpStatus);
         command.Parameters.AddWithValue("@failure_kind", result.FailureKind.ToString());
         command.Parameters.AddWithValue("@error_sanitized", safeError is null ? DBNull.Value : safeError);
@@ -336,6 +345,8 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
             DownloadKbps = ReadNullableDouble(reader, "download_kbps"),
             UploadKbps = ReadNullableDouble(reader, "upload_kbps"),
             JitterMs = ReadNullableDouble(reader, "jitter_ms"),
+            ProbeCount = ReadNullableInt(reader, "probe_count"),
+            ProbeSuccessCount = ReadNullableInt(reader, "probe_success_count"),
             HttpStatus = ReadNullableInt(reader, "http_status"),
             FailureKind = Enum.TryParse<CheckFailureKind>(ReadString(reader, "failure_kind", nameof(CheckFailureKind.None)), out var kind)
                 ? kind
@@ -396,6 +407,8 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
             download_kbps REAL NULL,
             upload_kbps REAL NULL,
             jitter_ms REAL NULL,
+            probe_count INTEGER NULL,
+            probe_success_count INTEGER NULL,
             http_status INTEGER NULL,
             failure_kind TEXT NOT NULL DEFAULT 'None',
             error_sanitized TEXT NULL,
@@ -417,6 +430,8 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
             download_kbps REAL NULL,
             upload_kbps REAL NULL,
             jitter_ms REAL NULL,
+            probe_count INTEGER NULL,
+            probe_success_count INTEGER NULL,
             http_status INTEGER NULL,
             failure_kind TEXT NOT NULL DEFAULT 'None',
             error_sanitized TEXT NULL,
@@ -429,5 +444,51 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
 
         INSERT OR IGNORE INTO schema_migrations(version, applied_at)
         VALUES (2, strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+
+        INSERT OR IGNORE INTO schema_migrations(version, applied_at)
+        VALUES (3, strftime('%Y-%m-%dT%H:%M:%fZ','now'));
         """;
+
+    private static async Task EnsureProbeColumnsAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        if (!await ColumnExistsAsync(connection, "checks", "probe_count", cancellationToken).ConfigureAwait(false))
+        {
+            await ExecuteAsync(connection, "ALTER TABLE checks ADD COLUMN probe_count INTEGER NULL;", cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!await ColumnExistsAsync(connection, "checks", "probe_success_count", cancellationToken).ConfigureAwait(false))
+        {
+            await ExecuteAsync(connection, "ALTER TABLE checks ADD COLUMN probe_success_count INTEGER NULL;", cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!await ColumnExistsAsync(connection, "check_history", "probe_count", cancellationToken).ConfigureAwait(false))
+        {
+            await ExecuteAsync(connection, "ALTER TABLE check_history ADD COLUMN probe_count INTEGER NULL;", cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!await ColumnExistsAsync(connection, "check_history", "probe_success_count", cancellationToken).ConfigureAwait(false))
+        {
+            await ExecuteAsync(connection, "ALTER TABLE check_history ADD COLUMN probe_success_count INTEGER NULL;", cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<bool> ColumnExistsAsync(
+        SqliteConnection connection,
+        string table,
+        string column,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = table == "checks" ? "PRAGMA table_info(checks);" : "PRAGMA table_info(check_history);";
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

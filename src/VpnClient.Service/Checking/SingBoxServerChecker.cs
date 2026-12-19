@@ -26,6 +26,7 @@ public sealed class SingBoxServerChecker(
         var rendered = SingBoxConfigRenderer.RenderProbe(server, localPort);
 
         ProxyHttpCheckResult? proxy = null;
+        ServerProbeQualitySummary? quality = null;
         CheckFailureKind failureKind = tcpConnected ? CheckFailureKind.None : tcp.FailureKind;
         string? error = tcp.ErrorSanitized;
         double? downloadKbps = null;
@@ -46,40 +47,41 @@ public sealed class SingBoxServerChecker(
             await core.StartAsync(rendered, requireWintun: false, cancellationToken: cancellationToken).ConfigureAwait(false);
 
             proxy = await WaitForProxyVerificationAsync(localProxy, checkOptions.RequestTimeout, cancellationToken).ConfigureAwait(false);
-            if (!proxy.IsHttp204)
+            var probes = new List<ProxyHttpCheckResult> { proxy };
+            for (var index = 1; index < checkOptions.StabilityProbes; index++)
             {
-                failureKind = proxy.FailureKind == CheckFailureKind.None ? CheckFailureKind.UnexpectedStatus : proxy.FailureKind;
-                error = proxy.ErrorSanitized;
-            }
-            else
-            {
-                if (checkOptions.CheckSpeed)
+                if (!ServerProbeQuality.CanStillPass(
+                    checkOptions.StabilityProbes,
+                    probes.Count,
+                    probes.Count(static probe => probe.IsHttp204)))
                 {
-                    var downloadUrl = checkOptions.DownloadSpeedUrl ?? checkOptions.VerificationUrl;
-                    var download = await proxyChecker.CheckDownloadSpeedAsync(
-                        downloadUrl,
-                        localProxy,
-                        checkOptions.SpeedSampleBytes,
-                        checkOptions.SpeedTimeout,
-                        cancellationToken).ConfigureAwait(false);
-                    if (download.Success)
-                    {
-                        downloadKbps = download.SpeedKbps;
-                    }
+                    break;
+                }
+
+                var probe = await proxyChecker.CheckHttp204Async(
+                    checkOptions.VerificationUrl,
+                    localProxy,
+                    checkOptions.RequestTimeout,
+                    cancellationToken).ConfigureAwait(false);
+                probes.Add(probe);
+            }
+
+            quality = ServerProbeQuality.Summarize(probes);
+            if (!quality.Passed)
+            {
+                failureKind = quality.FailureKind;
+                error = quality.ErrorSanitized;
+            }
+            else if (tcpConnected)
+            {
+                if (checkOptions.CheckSpeed && checkOptions.DownloadSpeedUrl is not null)
+                {
+                    downloadKbps = await TryCheckDownloadSpeedAsync(localProxy, cancellationToken).ConfigureAwait(false);
                 }
 
                 if (checkOptions.CheckUpload && checkOptions.UploadSpeedUrl is not null)
                 {
-                    var upload = await proxyChecker.CheckUploadSpeedAsync(
-                        checkOptions.UploadSpeedUrl,
-                        localProxy,
-                        checkOptions.SpeedSampleBytes,
-                        checkOptions.SpeedTimeout,
-                        cancellationToken).ConfigureAwait(false);
-                    if (upload.Success)
-                    {
-                        uploadKbps = upload.SpeedKbps;
-                    }
+                    uploadKbps = await TryCheckUploadSpeedAsync(localProxy, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -123,7 +125,7 @@ public sealed class SingBoxServerChecker(
             }
         }
 
-        var proxyConnected = proxy?.IsHttp204 == true;
+        var proxyConnected = quality?.Passed == true;
         var success = tcpConnected && proxyConnected;
         if (success)
         {
@@ -136,6 +138,7 @@ public sealed class SingBoxServerChecker(
             error = tcp.ErrorSanitized ?? "TCP handshake failed.";
         }
 
+        var proxyLatencyMs = quality?.MedianLatencyMs ?? proxy?.LatencyMs;
         return new CheckResult
         {
             ServerId = server.Id,
@@ -144,13 +147,16 @@ public sealed class SingBoxServerChecker(
             ProxyHttp204Connected = proxyConnected,
             Success = success,
             TcpLatencyMs = tcp.LatencyMs,
-            ProxyLatencyMs = proxy?.LatencyMs,
-            LatencyMs = proxy?.LatencyMs ?? tcp.LatencyMs,
+            ProxyLatencyMs = proxyLatencyMs,
+            LatencyMs = proxyLatencyMs ?? tcp.LatencyMs,
             ConnectMs = proxy?.ConnectMs ?? tcp.LatencyMs,
             FirstByteMs = proxy?.FirstByteMs,
             DownloadKbps = downloadKbps,
             UploadKbps = uploadKbps,
-            HttpStatus = proxy?.HttpStatus,
+            JitterMs = quality?.JitterMs,
+            ProbeCount = quality?.ProbeCount,
+            ProbeSuccessCount = quality?.ProbeSuccessCount,
+            HttpStatus = quality?.HttpStatus ?? proxy?.HttpStatus,
             FailureKind = failureKind,
             ErrorSanitized = error,
         };
@@ -187,6 +193,62 @@ public sealed class SingBoxServerChecker(
             }
         }).ToList();
         return await Task.WhenAll(tasks).ConfigureAwait(false);
+    }
+
+    private async Task<double?> TryCheckDownloadSpeedAsync(Uri localProxy, CancellationToken cancellationToken)
+    {
+        if (checkOptions.DownloadSpeedUrl is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var download = await proxyChecker.CheckDownloadSpeedAsync(
+                checkOptions.DownloadSpeedUrl,
+                localProxy,
+                checkOptions.SpeedSampleBytes,
+                checkOptions.SpeedTimeout,
+                cancellationToken).ConfigureAwait(false);
+            return download.Success ? download.SpeedKbps : null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // Speed is optional quality data and must not fail an otherwise verified server.
+            return null;
+        }
+    }
+
+    private async Task<double?> TryCheckUploadSpeedAsync(Uri localProxy, CancellationToken cancellationToken)
+    {
+        if (checkOptions.UploadSpeedUrl is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var upload = await proxyChecker.CheckUploadSpeedAsync(
+                checkOptions.UploadSpeedUrl,
+                localProxy,
+                checkOptions.SpeedSampleBytes,
+                checkOptions.SpeedTimeout,
+                cancellationToken).ConfigureAwait(false);
+            return upload.Success ? upload.SpeedKbps : null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // Speed is optional quality data and must not fail an otherwise verified server.
+            return null;
+        }
     }
 
     private async Task<ProxyHttpCheckResult> WaitForProxyVerificationAsync(Uri localProxy, TimeSpan timeout, CancellationToken cancellationToken)

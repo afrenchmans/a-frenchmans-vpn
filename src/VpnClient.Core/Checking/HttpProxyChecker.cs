@@ -97,7 +97,6 @@ public sealed class HttpProxyChecker : IProxyHttpChecker
         ValidateHttpUri(downloadUrl);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
 
-        var stopwatch = Stopwatch.StartNew();
         try
         {
             using var client = CreateClient(proxyUri, timeout);
@@ -115,19 +114,34 @@ public sealed class HttpProxyChecker : IProxyHttpChecker
             await using var stream = await response.Content.ReadAsStreamAsync(timeoutSource.Token).ConfigureAwait(false);
             var buffer = new byte[32 * 1024];
             var totalRead = 0;
-            while (totalRead < maxBytes)
+            var stopwatch = Stopwatch.StartNew();
+            try
             {
-                var wanted = Math.Min(buffer.Length, maxBytes - totalRead);
-                var read = await stream.ReadAsync(buffer.AsMemory(0, wanted), timeoutSource.Token).ConfigureAwait(false);
-                if (read == 0)
+                while (totalRead < maxBytes)
                 {
-                    break;
+                    var wanted = Math.Min(buffer.Length, maxBytes - totalRead);
+                    var read = await stream.ReadAsync(buffer.AsMemory(0, wanted), timeoutSource.Token).ConfigureAwait(false);
+                    if (read == 0)
+                    {
+                        break;
+                    }
+
+                    totalRead += read;
                 }
 
-                totalRead += read;
+                stopwatch.Stop();
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                stopwatch.Stop();
+                if (totalRead == 0)
+                {
+                    return SpeedCheckResult.Failed(CheckFailureKind.Timeout, "Download speed check timed out.");
+                }
+
+                // A partial sample still measures how slow the server is.
             }
 
-            stopwatch.Stop();
             if (totalRead == 0)
             {
                 return new SpeedCheckResult { Success = true, SpeedKbps = null, FailureKind = CheckFailureKind.None };
@@ -153,6 +167,14 @@ public sealed class HttpProxyChecker : IProxyHttpChecker
         {
             return SpeedCheckResult.Failed(CheckFailureKind.RequestFailed, "Download speed request failed.");
         }
+        catch (IOException)
+        {
+            return SpeedCheckResult.Failed(CheckFailureKind.RequestFailed, "Download speed read failed.");
+        }
+        catch (InvalidOperationException)
+        {
+            return SpeedCheckResult.Failed(CheckFailureKind.RequestFailed, "Download speed request failed.");
+        }
     }
 
     public async Task<SpeedCheckResult> CheckUploadSpeedAsync(
@@ -167,7 +189,6 @@ public sealed class HttpProxyChecker : IProxyHttpChecker
         ValidateHttpUri(uploadUrl);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bytes);
 
-        var stopwatch = Stopwatch.StartNew();
         try
         {
             using var client = CreateClient(proxyUri, timeout);
@@ -179,6 +200,7 @@ public sealed class HttpProxyChecker : IProxyHttpChecker
             using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutSource.CancelAfter(timeout);
 
+            var stopwatch = Stopwatch.StartNew();
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutSource.Token).ConfigureAwait(false);
             stopwatch.Stop();
             if (!response.IsSuccessStatusCode)
@@ -203,6 +225,14 @@ public sealed class HttpProxyChecker : IProxyHttpChecker
             return SpeedCheckResult.Failed(CheckFailureKind.Timeout, "Upload speed check timed out.");
         }
         catch (HttpRequestException)
+        {
+            return SpeedCheckResult.Failed(CheckFailureKind.RequestFailed, "Upload speed request failed.");
+        }
+        catch (IOException)
+        {
+            return SpeedCheckResult.Failed(CheckFailureKind.RequestFailed, "Upload speed request failed.");
+        }
+        catch (InvalidOperationException)
         {
             return SpeedCheckResult.Failed(CheckFailureKind.RequestFailed, "Upload speed request failed.");
         }

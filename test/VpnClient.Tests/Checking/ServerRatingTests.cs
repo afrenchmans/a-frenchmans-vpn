@@ -83,6 +83,114 @@ public sealed class ServerRatingTests
             Weights = new RatingWeights { Latency = 1, Speed = 1, Stability = 1 },
         }));
         Assert.Throws<ArgumentOutOfRangeException>(() => ServerRatingCalculator.Calculate(server, [], new ServerRatingOptions { HistoryWindow = 0 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerRatingOptions { RecencyDecay = 0 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerRatingOptions { RecencyDecay = 1.1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerRatingOptions { JitterToleranceMs = 0 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerRatingOptions { ConsecutiveFailureMultiplier = 0 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerRatingOptions { ConsecutiveFailureMultiplier = 1.1 }.Validate());
+    }
+
+    [Fact]
+    public void LatestFailureMakesServerUnreachableAndDemotesStability()
+    {
+        var server = CreateServer("a");
+        var now = DateTimeOffset.UtcNow;
+        var healthy = Enumerable.Range(0, 6)
+            .Select(index => Success("a", now.AddMinutes(-index), 80, 10_000, 5_000))
+            .ToList();
+        var failedLatest = healthy.Skip(1).Append(Failure("a", now)).ToList();
+
+        var healthyRating = ServerRatingCalculator.Calculate(server, healthy);
+        var failedRating = ServerRatingCalculator.Calculate(server, failedLatest);
+
+        Assert.True(healthyRating.LatestCheckSucceeded);
+        Assert.True(healthyRating.IsReachable);
+        Assert.False(failedRating.LatestCheckSucceeded);
+        Assert.False(failedRating.IsReachable);
+        Assert.Equal(1, failedRating.ConsecutiveFailures);
+        Assert.Equal(5, failedRating.RecentSuccesses);
+        Assert.True(healthyRating.StabilityScore > failedRating.StabilityScore);
+        Assert.True(healthyRating.Score > failedRating.Score);
+    }
+
+    [Fact]
+    public void RecentFailureIsPenalizedMoreThanOlderFailure()
+    {
+        var server = CreateServer("a");
+        var now = DateTimeOffset.UtcNow;
+        var recentFailure = Enumerable.Range(1, 7)
+            .Select(index => Success("a", now.AddMinutes(-index), 80, 10_000, 5_000))
+            .Append(Failure("a", now))
+            .ToList();
+        var olderFailure = Enumerable.Range(0, 7)
+            .Select(index => Success("a", now.AddMinutes(-index), 80, 10_000, 5_000))
+            .Append(Failure("a", now.AddMinutes(-7)))
+            .ToList();
+
+        var recentRating = ServerRatingCalculator.Calculate(server, recentFailure);
+        var olderRating = ServerRatingCalculator.Calculate(server, olderFailure);
+
+        Assert.Equal(recentRating.RecentSuccesses, olderRating.RecentSuccesses);
+        Assert.Equal(1, recentRating.ConsecutiveFailures);
+        Assert.Equal(0, olderRating.ConsecutiveFailures);
+        Assert.True(olderRating.StabilityScore > recentRating.StabilityScore);
+    }
+
+    [Fact]
+    public void ProbeFailuresAndJitterReduceStabilityScore()
+    {
+        var server = CreateServer("a");
+        var now = DateTimeOffset.UtcNow;
+        var clean = Enumerable.Range(0, 5)
+            .Select(index => Success("a", now.AddMinutes(-index), 100, 10_000, 5_000) with
+            {
+                ProbeCount = 3,
+                ProbeSuccessCount = 3,
+                JitterMs = 10,
+            })
+            .ToList();
+        var flaky = clean
+            .Select(static result => result with { ProbeSuccessCount = 2, JitterMs = 250 })
+            .ToList();
+
+        var cleanRating = ServerRatingCalculator.Calculate(server, clean);
+        var flakyRating = ServerRatingCalculator.Calculate(server, flaky);
+
+        Assert.Equal(10, cleanRating.JitterMs);
+        Assert.Equal(250, flakyRating.JitterMs);
+        Assert.True(cleanRating.ProbeSuccessRate > flakyRating.ProbeSuccessRate);
+        Assert.True(cleanRating.StabilityScore > flakyRating.StabilityScore);
+        Assert.True(cleanRating.Score > flakyRating.Score);
+    }
+
+    [Fact]
+    public void MissingSpeedRenormalizesWeightsWhileMeasuredSlowSpeedDemotesServer()
+    {
+        var server = CreateServer("a");
+        var now = DateTimeOffset.UtcNow;
+        var noSpeed = Enumerable.Range(0, 5)
+            .Select(index => Success("a", now.AddMinutes(-index), 50, 0, 0) with
+            {
+                DownloadKbps = null,
+                UploadKbps = null,
+            })
+            .ToList();
+        var slow = noSpeed
+            .Select(static result => result with { DownloadKbps = 50, UploadKbps = 25 })
+            .ToList();
+        var fast = noSpeed
+            .Select(static result => result with { DownloadKbps = 20_000, UploadKbps = 10_000 })
+            .ToList();
+
+        var noSpeedRating = ServerRatingCalculator.Calculate(server, noSpeed);
+        var slowRating = ServerRatingCalculator.Calculate(server, slow);
+        var fastRating = ServerRatingCalculator.Calculate(server, fast);
+
+        Assert.Null(noSpeedRating.DownloadKbps);
+        Assert.Equal(0, noSpeedRating.SpeedScore);
+        Assert.True(noSpeedRating.Score > 0);
+        Assert.True(noSpeedRating.Score > slowRating.Score);
+        Assert.True(fastRating.Score > noSpeedRating.Score);
     }
 
     private static ServerConfig CreateServer(string id) => new()

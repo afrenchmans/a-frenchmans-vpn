@@ -1,3 +1,5 @@
+using System.Globalization;
+using Microsoft.Data.Sqlite;
 using VpnClient.Core.Checking;
 using VpnClient.Core.Models;
 using VpnClient.Core.Persistence;
@@ -22,8 +24,22 @@ public sealed class SqliteServerCheckRepositoryTests
                 await checkRepository.InitializeAsync();
                 await serverRepository.UpsertServersAsync([CreateServer("a"), CreateServer("b")]);
 
-                var first = Success("a", DateTimeOffset.UtcNow.AddMinutes(-2), 120) with { DownloadKbps = 1000 };
-                var second = Success("a", DateTimeOffset.UtcNow.AddMinutes(-1), 80) with { DownloadKbps = 2000 };
+                var first = Success("a", DateTimeOffset.UtcNow.AddMinutes(-2), 120) with
+                {
+                    DownloadKbps = 1000,
+                    UploadKbps = 400,
+                    JitterMs = 12.5,
+                    ProbeCount = 3,
+                    ProbeSuccessCount = 3,
+                };
+                var second = Success("a", DateTimeOffset.UtcNow.AddMinutes(-1), 80) with
+                {
+                    DownloadKbps = 2000,
+                    UploadKbps = 700,
+                    JitterMs = 18.25,
+                    ProbeCount = 3,
+                    ProbeSuccessCount = 2,
+                };
                 var failure = new CheckResult
                 {
                     ServerId = "a",
@@ -31,7 +47,14 @@ public sealed class SqliteServerCheckRepositoryTests
                     FailureKind = CheckFailureKind.Timeout,
                     ErrorSanitized = "Timed out vless://secret-not-printed@example.com",
                 };
-                var otherServer = Success("b", DateTimeOffset.UtcNow, 999);
+                var otherServer = Success("b", DateTimeOffset.UtcNow, 999) with
+                {
+                    DownloadKbps = 3000,
+                    UploadKbps = 900,
+                    JitterMs = 22.5,
+                    ProbeCount = 3,
+                    ProbeSuccessCount = 3,
+                };
 
                 await checkRepository.AddResultsAsync([first, second, failure, otherServer]);
 
@@ -39,12 +62,23 @@ public sealed class SqliteServerCheckRepositoryTests
                 Assert.Equal(3, history.Count);
                 Assert.Equal(failure.CheckedAt.ToUniversalTime(), history[0].CheckedAt.ToUniversalTime());
                 Assert.Equal(2, history.Count(static result => result.Success));
+                Assert.Equal(2000, history[1].DownloadKbps);
+                Assert.Equal(700, history[1].UploadKbps);
+                Assert.Equal(18.25, history[1].JitterMs);
+                Assert.Equal(3, history[1].ProbeCount);
+                Assert.Equal(2, history[1].ProbeSuccessCount);
                 Assert.DoesNotContain(history, static result => (result.ErrorSanitized ?? string.Empty).Contains("secret-not-printed", StringComparison.OrdinalIgnoreCase));
 
                 var latest = await checkRepository.GetLatestResultsAsync();
                 var latestA = latest.Single(static result => result.ServerId == "a");
                 Assert.False(latestA.Success);
                 Assert.Equal(CheckFailureKind.Timeout, latestA.FailureKind);
+                var latestB = latest.Single(static result => result.ServerId == "b");
+                Assert.Equal(3000, latestB.DownloadKbps);
+                Assert.Equal(900, latestB.UploadKbps);
+                Assert.Equal(22.5, latestB.JitterMs);
+                Assert.Equal(3, latestB.ProbeCount);
+                Assert.Equal(3, latestB.ProbeSuccessCount);
 
                 var servers = await serverRepository.ListServersAsync();
                 var serverA = servers.Single(static server => server.Id == "a");
@@ -110,6 +144,120 @@ public sealed class SqliteServerCheckRepositoryTests
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task LegacySchemaWithoutProbeColumnsMigratesToVersion3AndReadsOldRows()
+    {
+        var directory = CreateTempDirectory();
+        try
+        {
+            var databasePath = Path.Combine(directory, "legacy-checks.db");
+            await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = databasePath,
+                Pooling = false,
+            }.ToString()))
+            {
+                await connection.OpenAsync();
+                await using var command = connection.CreateCommand();
+                command.CommandText =
+                    """
+                    CREATE TABLE checks (
+                        server_id TEXT PRIMARY KEY,
+                        checked_at TEXT NOT NULL,
+                        tcp_connected INTEGER NOT NULL DEFAULT 0,
+                        proxy_http204_connected INTEGER NOT NULL DEFAULT 0,
+                        success INTEGER NOT NULL DEFAULT 0,
+                        tcp_latency_ms INTEGER NULL,
+                        proxy_latency_ms INTEGER NULL,
+                        latency_ms INTEGER NULL,
+                        connect_ms INTEGER NULL,
+                        first_byte_ms INTEGER NULL,
+                        download_kbps REAL NULL,
+                        upload_kbps REAL NULL,
+                        jitter_ms REAL NULL,
+                        http_status INTEGER NULL,
+                        failure_kind TEXT NOT NULL DEFAULT 'None',
+                        error_sanitized TEXT NULL
+                    );
+                    CREATE TABLE check_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        server_id TEXT NOT NULL,
+                        checked_at TEXT NOT NULL,
+                        tcp_connected INTEGER NOT NULL DEFAULT 0,
+                        proxy_http204_connected INTEGER NOT NULL DEFAULT 0,
+                        success INTEGER NOT NULL DEFAULT 0,
+                        tcp_latency_ms INTEGER NULL,
+                        proxy_latency_ms INTEGER NULL,
+                        latency_ms INTEGER NULL,
+                        connect_ms INTEGER NULL,
+                        first_byte_ms INTEGER NULL,
+                        download_kbps REAL NULL,
+                        upload_kbps REAL NULL,
+                        jitter_ms REAL NULL,
+                        http_status INTEGER NULL,
+                        failure_kind TEXT NOT NULL DEFAULT 'None',
+                        error_sanitized TEXT NULL
+                    );
+                    INSERT INTO checks (server_id, checked_at, success, latency_ms, jitter_ms, download_kbps)
+                    VALUES ('legacy', '2025-01-01T00:00:00.0000000Z', 1, 80, 12.5, 1500.0);
+                    INSERT INTO check_history (server_id, checked_at, success, latency_ms, jitter_ms, download_kbps)
+                    VALUES ('legacy', '2025-01-01T00:00:00.0000000Z', 1, 80, 12.5, 1500.0);
+                    PRAGMA user_version=2;
+                    """;
+                await command.ExecuteNonQueryAsync();
+            }
+
+            using var repository = new SqliteServerCheckRepository(databasePath);
+            await repository.InitializeAsync();
+
+            var latestLegacy = Assert.Single(await repository.GetLatestResultsAsync());
+            Assert.Equal("legacy", latestLegacy.ServerId);
+            Assert.Equal(80, latestLegacy.LatencyMs);
+            Assert.Equal(12.5, latestLegacy.JitterMs);
+            Assert.Equal(1500, latestLegacy.DownloadKbps);
+            Assert.Null(latestLegacy.ProbeCount);
+            Assert.Null(latestLegacy.ProbeSuccessCount);
+
+            var historyLegacy = Assert.Single(await repository.GetRecentResultsAsync("legacy", 10));
+            Assert.Null(historyLegacy.ProbeCount);
+            Assert.Null(historyLegacy.ProbeSuccessCount);
+
+            await using var verify = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = databasePath,
+                Pooling = false,
+            }.ToString());
+            await verify.OpenAsync();
+            await using var versionCommand = verify.CreateCommand();
+            versionCommand.CommandText = "PRAGMA user_version;";
+            Assert.Equal(3L, Convert.ToInt64(await versionCommand.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+            Assert.True(await HasColumnAsync(verify, "checks", "probe_count"));
+            Assert.True(await HasColumnAsync(verify, "checks", "probe_success_count"));
+            Assert.True(await HasColumnAsync(verify, "check_history", "probe_count"));
+            Assert.True(await HasColumnAsync(verify, "check_history", "probe_success_count"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static async Task<bool> HasColumnAsync(SqliteConnection connection, string table, string column)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA table_info(" + table + ");";
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static ServerConfig CreateServer(string id) => new()

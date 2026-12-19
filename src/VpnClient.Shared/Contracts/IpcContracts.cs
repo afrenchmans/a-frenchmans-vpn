@@ -390,6 +390,12 @@ public sealed record ServerSummary
 
     public int? LatencyMs { get; init; }
 
+    public double? DownloadKbps { get; init; }
+
+    public double? UploadKbps { get; init; }
+
+    public double? JitterMs { get; init; }
+
     public DateTimeOffset? LastCheckedAt { get; init; }
 
     public DateTimeOffset? LastSuccessAt { get; init; }

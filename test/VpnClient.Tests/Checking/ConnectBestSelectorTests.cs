@@ -137,6 +137,63 @@ public sealed class ConnectBestSelectorTests
     }
 
     [Fact]
+    public async Task LatestFailedServerWithOlderSuccessesCannotBeBestAndWorkingServerLeadsFailover()
+    {
+        var directory = CreateTempDirectory();
+        try
+        {
+            var databasePath = Path.Combine(directory, "connect.db");
+            var servers = new SqliteServerRepository(databasePath, new PassthroughSecretProtector());
+            var checks = new SqliteServerCheckRepository(databasePath);
+            try
+            {
+                await servers.InitializeAsync();
+                await checks.InitializeAsync();
+                await servers.UpsertSourceAsync(new ServerSource { Id = "manual", Name = "Manual", Url = "manual://local" });
+                var failedLatest = CreateServer("failed-latest", ServerProtocol.VLess, "DE", false, "manual");
+                var healthy = CreateServer("healthy", ServerProtocol.VLess, "DE", false, "manual");
+                await servers.UpsertServersAsync([failedLatest, healthy]);
+                var now = DateTimeOffset.UtcNow;
+                for (var index = 1; index <= 5; index++)
+                {
+                    await checks.AddResultAsync(Success(failedLatest.Id, now.AddMinutes(-index - 10), 10, 50_000, 20_000));
+                    await checks.AddResultAsync(Success(healthy.Id, now.AddMinutes(-index), 250, 1_500, 500));
+                }
+
+                await checks.AddResultAsync(new CheckResult
+                {
+                    ServerId = failedLatest.Id,
+                    CheckedAt = now,
+                    Success = false,
+                    FailureKind = CheckFailureKind.Timeout,
+                });
+
+                var selector = new ConnectBestSelector(servers, checks, new FakeChecker { FailAll = true });
+                var result = await selector.FindBestAsync(checkServers: false);
+
+                var failedItem = result.Ranked.Single(item => item.Server.Id == failedLatest.Id);
+                var healthyItem = result.Ranked.Single(item => item.Server.Id == healthy.Id);
+                Assert.False(failedItem.Rating.IsReachable);
+                Assert.True(healthyItem.Rating.IsReachable);
+                Assert.True(failedItem.Rating.Score > healthyItem.Rating.Score);
+                Assert.Equal(failedLatest.Id, result.Ranked[0].Server.Id);
+                Assert.Equal(healthy.Id, result.BestServer!.Id);
+                Assert.Equal(healthy.Id, result.FailoverOrder[0].Server.Id);
+                Assert.Equal(failedLatest.Id, result.FailoverOrder[1].Server.Id);
+            }
+            finally
+            {
+                checks.Dispose();
+                servers.Dispose();
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task AllFreshChecksFailingCannotProduceBestButCandidatesRemainForDiagnosticRanking()
     {
         var directory = CreateTempDirectory();
@@ -277,6 +334,21 @@ public sealed class ConnectBestSelectorTests
         Source = sourceId,
         IsFavorite = favorite,
         Parameters = [],
+    };
+
+    private static CheckResult Success(string id, DateTimeOffset checkedAt, int latency, double downloadKbps, double uploadKbps) => new()
+    {
+        ServerId = id,
+        CheckedAt = checkedAt,
+        TcpConnected = true,
+        ProxyHttp204Connected = true,
+        Success = true,
+        TcpLatencyMs = latency,
+        ProxyLatencyMs = latency,
+        LatencyMs = latency,
+        DownloadKbps = downloadKbps,
+        UploadKbps = uploadKbps,
+        HttpStatus = 204,
     };
 
     private static string CreateTempDirectory()

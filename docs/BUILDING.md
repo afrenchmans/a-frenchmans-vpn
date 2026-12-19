@@ -22,7 +22,7 @@ dotnet test VpnClient.sln -c Release --no-build
 dotnet format VpnClient.sln --verify-no-changes
 ```
 
-Ожидаемый результат тестов: 109 пройденных тестов (66 в `VpnClient.Tests` + 43 в `VpnClient.Stage6.Tests`).
+Ожидаемый результат тестов: 134 пройденных теста (89 в `VpnClient.Tests` + 45 в `VpnClient.Stage6.Tests`).
 
 `packages.lock.json` в проектах хранятся RID-нейтральными. `Build-Installer.ps1` при необходимости временно восстанавливает RID-специфичные цели и возвращает lock-файлы в исходное состояние.
 

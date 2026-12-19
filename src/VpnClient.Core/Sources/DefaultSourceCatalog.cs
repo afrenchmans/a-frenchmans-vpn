@@ -32,6 +32,18 @@ public static class DefaultSourceCatalog
     [
         new()
         {
+            Id = "builtin-free-igareck-ru-vless",
+            Name = "Free public · igareck RU VLESS",
+            Url = "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_VLESS_RUS.txt",
+        },
+        new()
+        {
+            Id = "builtin-free-igareck-ru-all",
+            Name = "Free public · igareck RU ALL",
+            Url = "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_SS+All_RUS.txt",
+        },
+        new()
+        {
             Id = "builtin-free-pawdroid",
             Name = "Free public · Pawdroid",
             Url = "https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub",

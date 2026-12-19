@@ -41,49 +41,47 @@ public sealed class ServerChecker : IServerChecker
         {
             var tcp = await _tcpChecker.CheckAsync(server.Host, server.Port, _options.ConnectTimeout, overallTimeout.Token).ConfigureAwait(false);
             var proxyUri = _options.ProxyResolver?.Invoke(server) ?? _options.ProxyUri;
-            var proxy = await _proxyChecker.CheckHttp204Async(
-                _options.VerificationUrl,
-                proxyUri,
-                _options.RequestTimeout,
-                overallTimeout.Token).ConfigureAwait(false);
+            var probes = new List<ProxyHttpCheckResult>();
+            for (var index = 0; index < _options.StabilityProbes; index++)
+            {
+                if (index > 0
+                    && !ServerProbeQuality.CanStillPass(
+                        _options.StabilityProbes,
+                        probes.Count,
+                        probes.Count(static probe => probe.IsHttp204)))
+                {
+                    break;
+                }
 
+                var probe = await _proxyChecker.CheckHttp204Async(
+                    _options.VerificationUrl,
+                    proxyUri,
+                    _options.RequestTimeout,
+                    overallTimeout.Token).ConfigureAwait(false);
+                probes.Add(probe);
+            }
+
+            var firstProxy = probes[0];
+            var quality = ServerProbeQuality.Summarize(probes);
             var tcpConnected = tcp.Connected;
-            var proxyConnected = proxy.IsHttp204;
+            var proxyConnected = quality.Passed;
             var verificationSucceeded = tcpConnected && proxyConnected;
             double? downloadKbps = null;
             double? uploadKbps = null;
 
-            if (proxyConnected && _options.CheckSpeed)
+            if (tcpConnected && proxyConnected && _options.CheckSpeed && _options.DownloadSpeedUrl is not null && !overallTimeout.IsCancellationRequested)
             {
-                var downloadUrl = _options.DownloadSpeedUrl ?? _options.VerificationUrl;
-                var download = await _proxyChecker.CheckDownloadSpeedAsync(
-                    downloadUrl,
-                    proxyUri,
-                    _options.SpeedSampleBytes,
-                    _options.SpeedTimeout,
-                    overallTimeout.Token).ConfigureAwait(false);
-                if (download.Success)
-                {
-                    downloadKbps = download.SpeedKbps;
-                }
+                downloadKbps = await TryCheckDownloadSpeedAsync(proxyUri, overallTimeout.Token, cancellationToken).ConfigureAwait(false);
             }
 
-            if (proxyConnected && _options.CheckUpload && _options.UploadSpeedUrl is not null)
+            if (tcpConnected && proxyConnected && _options.CheckUpload && _options.UploadSpeedUrl is not null && !overallTimeout.IsCancellationRequested)
             {
-                var upload = await _proxyChecker.CheckUploadSpeedAsync(
-                    _options.UploadSpeedUrl,
-                    proxyUri,
-                    _options.SpeedSampleBytes,
-                    _options.SpeedTimeout,
-                    overallTimeout.Token).ConfigureAwait(false);
-                if (upload.Success)
-                {
-                    uploadKbps = upload.SpeedKbps;
-                }
+                uploadKbps = await TryCheckUploadSpeedAsync(proxyUri, overallTimeout.Token, cancellationToken).ConfigureAwait(false);
             }
 
-            var latencyMs = proxy.LatencyMs ?? tcp.LatencyMs;
-            var failureKind = verificationSucceeded ? CheckFailureKind.None : DetermineFailure(tcp, proxy, tcpConnected, proxyConnected);
+            var proxyLatencyMs = quality.MedianLatencyMs ?? firstProxy.LatencyMs;
+            var latencyMs = proxyLatencyMs ?? tcp.LatencyMs;
+            var failureKind = verificationSucceeded ? CheckFailureKind.None : DetermineFailure(tcp, quality, tcpConnected, proxyConnected);
             return new CheckResult
             {
                 ServerId = server.Id,
@@ -92,15 +90,18 @@ public sealed class ServerChecker : IServerChecker
                 ProxyHttp204Connected = proxyConnected,
                 Success = verificationSucceeded,
                 TcpLatencyMs = tcp.LatencyMs,
-                ProxyLatencyMs = proxy.LatencyMs,
+                ProxyLatencyMs = proxyLatencyMs,
                 LatencyMs = latencyMs,
-                ConnectMs = proxy.ConnectMs ?? tcp.LatencyMs,
-                FirstByteMs = proxy.FirstByteMs,
+                ConnectMs = firstProxy.ConnectMs ?? tcp.LatencyMs,
+                FirstByteMs = firstProxy.FirstByteMs,
                 DownloadKbps = downloadKbps,
                 UploadKbps = uploadKbps,
-                HttpStatus = proxy.HttpStatus,
+                JitterMs = quality.JitterMs,
+                ProbeCount = quality.ProbeCount,
+                ProbeSuccessCount = quality.ProbeSuccessCount,
+                HttpStatus = quality.HttpStatus ?? firstProxy.HttpStatus,
                 FailureKind = failureKind,
-                ErrorSanitized = verificationSucceeded ? null : BuildError(tcp, proxy),
+                ErrorSanitized = verificationSucceeded ? null : BuildError(tcp, quality, firstProxy),
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -164,7 +165,73 @@ public sealed class ServerChecker : IServerChecker
         return results;
     }
 
-    private static CheckFailureKind DetermineFailure(TcpCheckResult tcp, ProxyHttpCheckResult proxy, bool tcpConnected, bool proxyConnected)
+    private async Task<double?> TryCheckDownloadSpeedAsync(
+        Uri? proxyUri,
+        CancellationToken operationToken,
+        CancellationToken userToken)
+    {
+        if (_options.DownloadSpeedUrl is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var download = await _proxyChecker.CheckDownloadSpeedAsync(
+                _options.DownloadSpeedUrl,
+                proxyUri,
+                _options.SpeedSampleBytes,
+                _options.SpeedTimeout,
+                operationToken).ConfigureAwait(false);
+            return download.Success ? download.SpeedKbps : null;
+        }
+        catch (OperationCanceledException) when (userToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // The optional speed measurement must not invalidate an already verified server.
+            return null;
+        }
+    }
+
+    private async Task<double?> TryCheckUploadSpeedAsync(
+        Uri? proxyUri,
+        CancellationToken operationToken,
+        CancellationToken userToken)
+    {
+        if (_options.UploadSpeedUrl is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var upload = await _proxyChecker.CheckUploadSpeedAsync(
+                _options.UploadSpeedUrl,
+                proxyUri,
+                _options.SpeedSampleBytes,
+                _options.SpeedTimeout,
+                operationToken).ConfigureAwait(false);
+            return upload.Success ? upload.SpeedKbps : null;
+        }
+        catch (OperationCanceledException) when (userToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // The optional speed measurement must not invalidate an already verified server.
+            return null;
+        }
+    }
+
+    private static CheckFailureKind DetermineFailure(
+        TcpCheckResult tcp,
+        ServerProbeQualitySummary quality,
+        bool tcpConnected,
+        bool proxyConnected)
     {
         if (!tcpConnected)
         {
@@ -173,15 +240,15 @@ public sealed class ServerChecker : IServerChecker
 
         if (!proxyConnected)
         {
-            return proxy.FailureKind == CheckFailureKind.None ? CheckFailureKind.UnexpectedStatus : proxy.FailureKind;
+            return quality.FailureKind == CheckFailureKind.None ? CheckFailureKind.UnexpectedStatus : quality.FailureKind;
         }
 
         return CheckFailureKind.RequestFailed;
     }
 
-    private static string BuildError(TcpCheckResult tcp, ProxyHttpCheckResult proxy)
+    private static string BuildError(TcpCheckResult tcp, ServerProbeQualitySummary quality, ProxyHttpCheckResult firstProxy)
     {
-        var pieces = new[] { tcp.ErrorSanitized, proxy.ErrorSanitized }
+        var pieces = new[] { tcp.ErrorSanitized, quality.ErrorSanitized ?? firstProxy.ErrorSanitized }
             .Where(static message => !string.IsNullOrWhiteSpace(message));
         var message = string.Join(" ", pieces);
         return message.Length == 0 ? "Server check failed." : SensitiveDataSanitizer.Sanitize(message);

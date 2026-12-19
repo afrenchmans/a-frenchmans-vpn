@@ -159,6 +159,25 @@ try
     };
     serverAutoCheckOptions.Validate();
 
+    var checkOptions = new ServerCheckOptions
+    {
+        VerificationUrl = ReadHttpUri(
+            configuration["Vpn:VerificationUrl"],
+            fallback: "https://www.gstatic.com/generate_204") ?? new Uri("https://www.gstatic.com/generate_204"),
+        StabilityProbes = ReadInt(configuration["Vpn:Checks:StabilityProbes"], fallback: 3, minimum: 1, maximum: 10),
+        CheckSpeed = ReadBoolean(configuration["Vpn:Checks:CheckSpeed"], fallback: true),
+        CheckUpload = ReadBoolean(configuration["Vpn:Checks:CheckUpload"], fallback: false),
+        DownloadSpeedUrl = ReadHttpUri(
+            configuration["Vpn:Checks:DownloadSpeedUrl"],
+            fallback: "https://speed.cloudflare.com/__down?bytes=524288"),
+        UploadSpeedUrl = ReadHttpUri(
+            configuration["Vpn:Checks:UploadSpeedUrl"],
+            fallback: "https://speed.cloudflare.com/__up"),
+        SpeedSampleBytes = ReadInt(configuration["Vpn:Checks:SpeedSampleBytes"], fallback: 512 * 1024, minimum: 1024, maximum: 16 * 1024 * 1024),
+        SpeedTimeout = TimeSpan.FromSeconds(ReadInt(configuration["Vpn:Checks:SpeedTimeoutSeconds"], fallback: 15, minimum: 1)),
+    };
+    checkOptions.Validate();
+
     builder.ConfigureServices(services =>
     {
         if (OperatingSystem.IsWindows())
@@ -167,6 +186,8 @@ try
         }
 
         services.AddVpnClientCore(databasePath);
+        services.RemoveAll<ServerCheckOptions>();
+        services.AddSingleton(checkOptions);
         services.AddSingleton(serviceProvider => new DefaultSourceSeeder(
             serviceProvider.GetRequiredService<VpnClient.Core.Persistence.IServerRepository>(),
             markerPath: Path.Combine(appDataDirectory, "default-sources-seeded")));
@@ -185,11 +206,7 @@ try
             serviceProvider.GetRequiredService<VpnClient.Core.Persistence.IServerCheckRepository>(),
             new SingBoxServerChecker(
                 serviceProvider.GetRequiredService<SingBoxOptions>(),
-                new ServerCheckOptions
-                {
-                    CheckSpeed = false,
-                    MaxConcurrency = 4,
-                },
+                checkOptions with { MaxConcurrency = 4 },
                 serviceProvider.GetRequiredService<ITcpHandshakeChecker>(),
                 serviceProvider.GetRequiredService<IProxyHttpChecker>()),
             serviceProvider.GetRequiredService<ServerCheckGate>(),
@@ -212,7 +229,7 @@ try
             serviceProvider.GetRequiredService<RecoveryManager>(),
             serviceProvider.GetRequiredService<IProxyHttpChecker>(),
             renderOptions,
-            verificationUrl: configuration["Vpn:VerificationUrl"] ?? "https://www.gstatic.com/generate_204",
+            verificationUrl: checkOptions.VerificationUrl.AbsoluteUri,
             verificationTimeout: TimeSpan.FromSeconds(15),
             killSwitch: serviceProvider.GetRequiredService<IKillSwitchManager>(),
             runtimeHealthOptions: runtimeHealthOptions,
@@ -271,9 +288,28 @@ static bool ReadBoolean(string? value, bool fallback)
     return bool.TryParse(value, out var parsed) ? parsed : fallback;
 }
 
-static int ReadInt(string? value, int fallback, int minimum)
+static int ReadInt(string? value, int fallback, int minimum, int maximum = int.MaxValue)
 {
-    return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed >= minimum
-        ? parsed
-        : fallback;
+    return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+        && parsed >= minimum
+        && parsed <= maximum
+            ? parsed
+            : fallback;
+}
+
+static Uri? ReadHttpUri(string? value, string fallback)
+{
+    var raw = value is null ? fallback : value.Trim();
+    if (raw.Length == 0)
+    {
+        return null;
+    }
+
+    if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri)
+        || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+    {
+        throw new InvalidOperationException("Check URL must be an absolute HTTP/HTTPS URI.");
+    }
+
+    return uri;
 }

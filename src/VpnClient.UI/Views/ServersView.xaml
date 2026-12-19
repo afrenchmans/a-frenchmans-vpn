@@ -92,7 +92,7 @@
                         </GridViewColumn>
                         <GridViewColumn Header="{loc:Loc Country}" DisplayMemberBinding="{Binding Country}" Width="90"/>
                         <GridViewColumn Header="{loc:Loc Source}" DisplayMemberBinding="{Binding Source}" Width="130"/>
-                        <GridViewColumn Header="{loc:Loc Ping}" DisplayMemberBinding="{Binding PingText}" Width="80"/>
+                        <GridViewColumn Header="{loc:Loc Ping}" DisplayMemberBinding="{Binding PingText}" Width="150"/>
                         <GridViewColumn Header="{loc:Loc Speed}" DisplayMemberBinding="{Binding SpeedText}" Width="180"/>
                         <GridViewColumn Header="{loc:Loc Checks}" DisplayMemberBinding="{Binding ChecksText}" Width="150"/>
                         <GridViewColumn Header="{loc:Loc LastChecked}" DisplayMemberBinding="{Binding LastCheckedAt}" Width="150"/>
@@ -135,6 +135,7 @@
                         <GridViewColumn Header="{loc:Loc LastChecked}" DisplayMemberBinding="{Binding CheckedAt}" Width="150"/>
                         <GridViewColumn Header="{loc:Loc Status}" DisplayMemberBinding="{Binding Success}" Width="80"/>
                         <GridViewColumn Header="{loc:Loc Ping}" DisplayMemberBinding="{Binding LatencyMs}" Width="80"/>
+                        <GridViewColumn Header="{loc:Loc Jitter}" DisplayMemberBinding="{Binding JitterMs}" Width="90"/>
                         <GridViewColumn Header="{loc:Loc Download}" DisplayMemberBinding="{Binding DownloadKbps}" Width="120"/>
                         <GridViewColumn Header="{loc:Loc Upload}" DisplayMemberBinding="{Binding UploadKbps}" Width="120"/>
                         <GridViewColumn Header="{loc:Loc LastError}" DisplayMemberBinding="{Binding ErrorSanitized}" Width="300"/>

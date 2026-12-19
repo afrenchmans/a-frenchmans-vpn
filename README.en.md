@@ -29,13 +29,13 @@ The app has no telemetry or analytics, the UI runs without administrator rights,
 - **Protocols:** VLESS, VMess, Trojan, Shadowsocks, WireGuard.
 - **Manual servers:** `vless://`, `vmess://`, `trojan://`, `ss://` links and full WireGuard configurations (`[Interface]` / `[Peer]`).
 - **Import:** clipboard and QR codes (image file or clipboard).
-- **21 built-in public subscription sources** seeded once for new installations.
+- **23 built-in public subscription sources** (igareck RU, Pawdroid, ripaojiedian, mahdibland, NoMoreWalls, xrayvip and others) seeded once for new installations. The first two entries come from the igareck/vpn-configs-for-russia community collection.
 - **Custom subscription sources** with configurable auto-update interval (minimum 60 minutes).
 - **Subscription formats:** plain text, Base64, JSON, WireGuard.
-- **Server checks:** TCP/HTTP checks through sing-box, check history, latency, and risk badges.
-- **Automatic server checking:** background batches (default 8 servers, 2 s delay, up to 128 checks per cycle) with separate recheck intervals for working and failing servers.
+- **Server checks:** TCP plus repeated HTTP 204 probes through a temporary sing-box (default 3 probes with a strict-majority quorum), median latency, jitter, and download speed measurement (default up to 512 KiB via `speed.cloudflare.com`, configurable or disabled in `Vpn:Checks`), check history, statuses, and risk badges (public, slow, unstable, failed check).
+- **Automatic server checking:** background batches (default 8 servers, 2 s delay, up to 128 checks per cycle); working servers are rechecked every 30 minutes and failing servers every 120 minutes, including speed measurement according to `Vpn:Checks`.
 - **Connection modes:** TUN (sing-box + Wintun) and Windows system proxy.
-- **Connect Best:** picks the best working server from check results.
+- **Connect Best:** picks the best server whose latest check succeeded, weighing check freshness, latency, stability, and speed; working servers come first in failover order.
 - **Health monitoring and failover:** periodic HTTP 204 probe through the loopback verification inbound, automatic reconnect after consecutive failures, ordered failover across servers.
 - **Kill Switch:** application-owned WFP filters and sublayer; cleanup removes only FrenchmansVpn objects.
 - **Service/UI isolation:** service runs as `LocalSystem`; the UI needs no admin rights; named-pipe IPC uses a restricted ACL, client SID verification, and protocol version checks.
@@ -97,7 +97,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 | `test/VpnClient.Stage6.Tests` | Service and UI tests (IPC, health/failover, autostart, localization, settings, recovery) |
 | `installer/` | WiX MSI package, build script, third-party notices |
 
-**109 unit tests** (66 + 43). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
+**134 unit tests** (89 + 45). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
 
 ## Privacy
 
@@ -105,7 +105,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 - UI settings: `%LocalAppData%\VpnClient\ui-settings.json`.
 - Service data: `%ProgramData%\VpnClient` (`vpnclient.db`, logs, recovery/runtime/kill-switch state).
 - Server secrets are protected with DPAPI; logs and exported logs are sanitized.
-- Network requests go to the subscription sources you enable, the VPN servers being checked/used, and the health-check target (default `https://www.gstatic.com/generate_204`). The MSI build additionally downloads official sing-box and Wintun releases.
+- Network requests go to the subscription sources you enable, the VPN servers being checked/used, HTTP check targets (`Vpn:VerificationUrl`, default `https://www.gstatic.com/generate_204`), and, when speed measurement is enabled, the configured speed URLs (default `speed.cloudflare.com`; upload is disabled by default). The MSI build additionally downloads official sing-box and Wintun releases.
 - Public sources and public servers are operated by third parties under their own policies.
 
 See [docs/PRIVACY.md](docs/PRIVACY.md).

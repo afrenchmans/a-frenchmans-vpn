@@ -45,6 +45,12 @@ public sealed record CheckResult
 
     public double? JitterMs { get; init; }
 
+    /// <summary>Number of HTTP verification probes attempted for this check, when measured.</summary>
+    public int? ProbeCount { get; init; }
+
+    /// <summary>Number of HTTP verification probes that completed with HTTP 204.</summary>
+    public int? ProbeSuccessCount { get; init; }
+
     public int? HttpStatus { get; init; }
 
     public CheckFailureKind FailureKind { get; init; } = CheckFailureKind.None;

@@ -49,12 +49,12 @@
 
 - `Models/` — `ServerConfig`, `ServerSource`, `ServerIdentity` и связанные типы.
 - `Parsing/` — `ShareLinkParser` (VLESS, VMess, Trojan, Shadowsocks), `WireGuardParser`, `SubscriptionParser` (plain text, Base64, JSON, WireGuard, автоматическое определение).
-- `Checking/` — `ServerChecker`, `HttpProxyChecker`, `SocketsTcpHandshakeChecker`, `ServerAutoCheckPlanner`, `ConnectBestSelector`, `ServerRating`, `CheckResult`.
+- `Checking/` — `ServerChecker`, `ServerProbeQuality`, `HttpProxyChecker`, `SocketsTcpHandshakeChecker`, `ServerAutoCheckPlanner`, `ConnectBestSelector`, `ServerRating`, `CheckResult`.
 - `Persistence/` — SQLite-репозитории серверов, результатов проверок и правил раздельного туннелирования (`Microsoft.Data.Sqlite`).
 - `Security/` — `WindowsDpapiSecretProtector`, `SensitiveDataSanitizer`, `CoreArtifactVerifier`.
 - `SingBox/` — `SingBoxRelease` (закреплённые версии и SHA-256), `SingBoxConfigRenderer`, `DnsManager`, `RouteManager`.
 - `SplitTunneling/` — модели правил и профилей, `SplitTunnelingRenderer`, `SplitTunnelRuleSetWriter`, `AppHelperCatalog`.
-- `Sources/` — `DefaultSourceCatalog` (21 встроенный публичный источник), `DefaultSourceSeeder`, `SourceSyncService`.
+- `Sources/` — `DefaultSourceCatalog` (23 встроенных публичных источника; первыми идут VLESS- и ALL-списки igareck/vpn-configs-for-russia), `DefaultSourceSeeder`, `SourceSyncService`.
 
 ### VpnClient.Service
 
@@ -65,7 +65,7 @@
 - `System/WfpKillSwitch.cs` — фильтры Windows Filtering Platform; удаляются только фильтры и sublayer, созданные приложением.
 - `System/WindowsSystemProxyManager.cs` — включение/выключение системного прокси Windows.
 - `System/RecoveryManager.cs` — журнал `recovery/network-recovery.json` для восстановления после аварийных ситуаций.
-- `Checking/ServerAutoCheckService.cs` — фоновая проверка серверов пакетами через общий gate; `SingBoxServerChecker` поднимает временный sing-box с локальным mixed-inbound и проверяет сервер.
+- `Checking/ServerAutoCheckService.cs` — фоновая проверка серверов пакетами через общий gate; `SingBoxServerChecker` поднимает временный sing-box с локальным mixed-inbound, выполняет TCP-проверку и HTTP-проверки сервера, измеряет задержку, джиттер и (опционально) скорость.
 - `SourceSyncScheduler.cs`, `ServerAutoCheckScheduler.cs` — планировщики с настройками из `appsettings.json` / переменных окружения.
 - `Apps/WindowsApplicationDiscoveryService.cs` — обнаружение запущенных, установленных и упакованных приложений для UI раздельного туннелирования.
 
@@ -90,9 +90,12 @@
 ### Проверка серверов и Connect Best
 
 - Ручная проверка: команды `CheckServer`, `CheckAllServers`.
-- Автопроверка: `ServerAutoCheckService` берёт серверы, у которых истёк срок перепроверки, делит их на пакеты (`BatchSize = 8`), проверяет через `SingBoxServerChecker`, сохраняет результаты в SQLite и отправляет события обновления.
+- Одна проверка сервера: TCP-проверка и `StabilityProbes` HTTP-проверок `204` через временный sing-box (по умолчанию 3 пробы; успех — строгое большинство успешных проб; пробы прекращаются досрочно, только когда кворум уже математически недостижим). Задержка — медиана успешных проб, джиттер — среднее абсолютное отличие соседних успешных проб. `ProbeCount`/`ProbeSuccessCount` сохраняются в истории.
+- Проверка скорости выполняется только после успешной проверки доступности и не может сделать сервер нерабочим: загрузка включена по умолчанию (`Vpn:Checks:CheckSpeed`, `DownloadSpeedUrl` = `https://speed.cloudflare.com/__down?bytes=524288`, скорость считается только по телу ответа, при таймауте после начала чтения учитывается частичная выборка), выгрузка отключена по умолчанию (`CheckUpload`, `UploadSpeedUrl` = `https://speed.cloudflare.com/__up`). Пустой URL отключает соответствующую проверку; размер выборки и таймаут задаются `SpeedSampleBytes` и `SpeedTimeoutSeconds`.
+- Автопроверка: `ServerAutoCheckService` берёт серверы, у которых истёк срок перепроверки, делит их на пакеты (`BatchSize = 8`), проверяет через `SingBoxServerChecker` с теми же `Vpn:Checks`, сохраняет результаты в SQLite и отправляет события обновления.
 - По умолчанию: задержка старта 15 с, опрос каждые 60 с, успешные серверы перепроверяются через 30 мин, неуспешные — через 120 мин, не более 128 проверок за цикл, пауза 2 с между пакетами.
-- `ConnectBestSelector` и `ServerRating` ранжируют серверы по результатам проверок; `ConnectBest` пытается подключаться по порядку до первого успешного.
+- SQLite schema v3: к `checks`/`check_history` добавлены `probe_count` и `probe_success_count` (старые базы мигрируют через `ALTER TABLE`); скорость и джиттер хранятся и передаются в `ServerSummary` (`DownloadKbps`, `UploadKbps`, `JitterMs`), отображаются в таблице серверов и истории проверок.
+- `ServerRating` учитывает свежесть проверок (взвешивание по давности), последние и последовательные неудачи, долю успешных проб, джиттер и риск-флаги; при отсутствии измерений скорости вес скорости перераспределяется между остальными компонентами. `IsReachable` требует успешной последней проверки; `ConnectBestSelector` выбирает лучший только среди `IsReachable` и ставит рабочие серверы первыми в `FailoverOrder`. `ConnectBest` пытается подключаться по порядку до первого успешного.
 
 ### Runtime health и failover
 
@@ -110,7 +113,7 @@
 
 ### Источники
 
-- При первой установке `DefaultSourceSeeder` добавляет 21 встроенный источник и создаёт маркер `default-sources-seeded`; удалённые пользователем встроенные источники повторно не добавляются.
+- При первой установке `DefaultSourceSeeder` добавляет 23 встроенных публичных источника (первыми — списки igareck/vpn-configs-for-russia) и создаёт маркер `default-sources-seeded`; удалённые пользователем встроенные источники повторно не добавляются.
 - `SourceSyncService` загружает подписки, парсит серверы, обновляет записи в SQLite и сохраняет ошибки/время последнего успеха.
 - Пользовательские источники поддерживают интервал обновления не менее 60 минут.
 
@@ -124,6 +127,6 @@
 
 ## Тесты
 
-- `test/VpnClient.Tests` — 66 тестов Core/Shared: парсеры, проверки, SQLite, DPAPI, рендеринг sing-box, split tunneling, встроенные источники.
-- `test/VpnClient.Stage6.Tests` — 43 теста службы/UI: IPC-контракты, health/failover, автозапуск, локализация, настройки, восстановление, конкурентность коллекций.
-- Итого 109 тестов; запуск: `dotnet test VpnClient.sln -c Release`.
+- `test/VpnClient.Tests` — 89 тестов Core/Shared: парсеры, проверки, SQLite, DPAPI, рендеринг sing-box, split tunneling, встроенные источники.
+- `test/VpnClient.Stage6.Tests` — 45 тестов службы/UI: IPC-контракты, health/failover, автозапуск, локализация, настройки, восстановление, конкурентность коллекций.
+- Итого 134 теста; запуск: `dotnet test VpnClient.sln -c Release`.

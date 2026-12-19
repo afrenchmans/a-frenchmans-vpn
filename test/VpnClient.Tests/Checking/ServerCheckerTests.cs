@@ -25,6 +25,8 @@ public sealed class ServerCheckerTests
         {
             CheckSpeed = true,
             CheckUpload = true,
+            StabilityProbes = 1,
+            DownloadSpeedUrl = new Uri("https://example.com/download"),
             UploadSpeedUrl = new Uri("https://example.com/upload"),
             OverallTimeout = TimeSpan.FromSeconds(10),
         });
@@ -41,9 +43,207 @@ public sealed class ServerCheckerTests
         Assert.Equal(100, result.FirstByteMs);
         Assert.Equal(25_000, result.DownloadKbps);
         Assert.Equal(10_000, result.UploadKbps);
+        Assert.Equal(1, result.ProbeCount);
+        Assert.Equal(1, result.ProbeSuccessCount);
+        Assert.Null(result.JitterMs);
         Assert.Equal(204, result.HttpStatus);
         Assert.Equal(CheckFailureKind.None, result.FailureKind);
         Assert.Equal(1, proxy.VerificationCalls);
+        Assert.Equal(1, proxy.DownloadCalls);
+        Assert.Equal(1, proxy.UploadCalls);
+    }
+
+    [Fact]
+    public async Task RepeatedProbesMeasureJitterMedianLatencyAndAcceptStrictMajority()
+    {
+        var tcp = new FakeTcpChecker { Result = new TcpCheckResult { Connected = true, LatencyMs = 20 } };
+        var proxy = new FakeProxyChecker();
+        proxy.Results.Enqueue(Probe(100, firstByteMs: 100, connectMs: 20));
+        proxy.Results.Enqueue(Probe(140, firstByteMs: 130, connectMs: 22));
+        proxy.Results.Enqueue(Probe(120, firstByteMs: 115, connectMs: 21));
+        var checker = new ServerChecker(tcp, proxy, new ServerCheckOptions { CheckSpeed = false, StabilityProbes = 3 });
+
+        var result = await checker.CheckAsync(CreateServer("a"));
+
+        Assert.True(result.Success);
+        Assert.True(result.ProxyHttp204Connected);
+        Assert.Equal(3, proxy.VerificationCalls);
+        Assert.Equal(3, result.ProbeCount);
+        Assert.Equal(3, result.ProbeSuccessCount);
+        Assert.Equal(120, result.LatencyMs);
+        Assert.Equal(120, result.ProxyLatencyMs);
+        Assert.Equal(30, result.JitterMs);
+        Assert.Equal(20, result.ConnectMs);
+        Assert.Equal(100, result.FirstByteMs);
+        Assert.Equal(204, result.HttpStatus);
+        Assert.Equal(CheckFailureKind.None, result.FailureKind);
+    }
+
+    [Fact]
+    public async Task ProbeQuorumAllowsFlakyServerButRecordsFailuresAndJitter()
+    {
+        var tcp = new FakeTcpChecker { Result = new TcpCheckResult { Connected = true, LatencyMs = 20 } };
+        var proxy = new FakeProxyChecker();
+        proxy.Results.Enqueue(Probe(100));
+        proxy.Results.Enqueue(new ProxyHttpCheckResult
+        {
+            IsHttp204 = false,
+            FailureKind = CheckFailureKind.Timeout,
+            ErrorSanitized = "probe timed out",
+        });
+        proxy.Results.Enqueue(Probe(120));
+        var checker = new ServerChecker(tcp, proxy, new ServerCheckOptions { CheckSpeed = false, StabilityProbes = 3 });
+
+        var result = await checker.CheckAsync(CreateServer("a"));
+
+        Assert.True(result.Success);
+        Assert.True(result.ProxyHttp204Connected);
+        Assert.Equal(3, result.ProbeCount);
+        Assert.Equal(2, result.ProbeSuccessCount);
+        Assert.Equal(110, result.LatencyMs);
+        Assert.Equal(20, result.JitterMs);
+        Assert.Equal(204, result.HttpStatus);
+        Assert.Equal(CheckFailureKind.None, result.FailureKind);
+        Assert.Null(result.ErrorSanitized);
+    }
+
+    [Fact]
+    public async Task FirstProbeFailureStillAllowsQuorumWhenLaterProbesSucceed()
+    {
+        var tcp = new FakeTcpChecker { Result = new TcpCheckResult { Connected = true, LatencyMs = 20 } };
+        var proxy = new FakeProxyChecker();
+        proxy.Results.Enqueue(new ProxyHttpCheckResult
+        {
+            IsHttp204 = false,
+            FailureKind = CheckFailureKind.Timeout,
+            ErrorSanitized = "probe timed out",
+        });
+        proxy.Results.Enqueue(Probe(100));
+        proxy.Results.Enqueue(Probe(120));
+        var checker = new ServerChecker(tcp, proxy, new ServerCheckOptions { CheckSpeed = false, StabilityProbes = 3 });
+
+        var result = await checker.CheckAsync(CreateServer("a"));
+
+        Assert.True(result.Success);
+        Assert.True(result.ProxyHttp204Connected);
+        Assert.Equal(3, proxy.VerificationCalls);
+        Assert.Equal(3, result.ProbeCount);
+        Assert.Equal(2, result.ProbeSuccessCount);
+        Assert.Equal(110, result.LatencyMs);
+        Assert.Equal(20, result.JitterMs);
+        Assert.Equal(204, result.HttpStatus);
+    }
+
+    [Fact]
+    public async Task EarlyProbeFailuresStopOnceStrictMajorityIsImpossible()
+    {
+        var tcp = new FakeTcpChecker { Result = new TcpCheckResult { Connected = true, LatencyMs = 20 } };
+        var proxy = new FakeProxyChecker();
+        proxy.Results.Enqueue(new ProxyHttpCheckResult { IsHttp204 = false, FailureKind = CheckFailureKind.Timeout, ErrorSanitized = "probe 1 timed out" });
+        proxy.Results.Enqueue(new ProxyHttpCheckResult { IsHttp204 = false, FailureKind = CheckFailureKind.Timeout, ErrorSanitized = "probe 2 timed out" });
+        proxy.Results.Enqueue(Probe(120));
+        var checker = new ServerChecker(tcp, proxy, new ServerCheckOptions { CheckSpeed = false, StabilityProbes = 3 });
+
+        var result = await checker.CheckAsync(CreateServer("a"));
+
+        Assert.False(result.Success);
+        Assert.Equal(2, proxy.VerificationCalls);
+        Assert.Equal(2, result.ProbeCount);
+        Assert.Equal(0, result.ProbeSuccessCount);
+        Assert.Equal(CheckFailureKind.Timeout, result.FailureKind);
+        Assert.Contains("probe 2 timed out", result.ErrorSanitized, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task FailingProbeMajorityFailsVerificationAndSkipsSpeed()
+    {
+        var tcp = new FakeTcpChecker { Result = new TcpCheckResult { Connected = true, LatencyMs = 20 } };
+        var proxy = new FakeProxyChecker();
+        proxy.Results.Enqueue(Probe(100));
+        proxy.Results.Enqueue(new ProxyHttpCheckResult { IsHttp204 = false, FailureKind = CheckFailureKind.Timeout, ErrorSanitized = "probe timed out" });
+        proxy.Results.Enqueue(new ProxyHttpCheckResult { IsHttp204 = false, FailureKind = CheckFailureKind.Timeout, ErrorSanitized = "probe timed out" });
+        var checker = new ServerChecker(tcp, proxy, new ServerCheckOptions
+        {
+            CheckSpeed = true,
+            DownloadSpeedUrl = new Uri("https://example.com/download"),
+            StabilityProbes = 3,
+        });
+
+        var result = await checker.CheckAsync(CreateServer("a"));
+
+        Assert.False(result.Success);
+        Assert.False(result.ProxyHttp204Connected);
+        Assert.Equal(3, result.ProbeCount);
+        Assert.Equal(1, result.ProbeSuccessCount);
+        Assert.Equal(CheckFailureKind.Timeout, result.FailureKind);
+        Assert.Contains("probe timed out", result.ErrorSanitized, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, proxy.DownloadCalls);
+        Assert.Null(result.DownloadKbps);
+    }
+
+    [Fact]
+    public async Task SpeedCheckIsSkippedWithoutExplicitSpeedUrlAndFailureDoesNotFailServer()
+    {
+        var tcp = new FakeTcpChecker { Result = new TcpCheckResult { Connected = true, LatencyMs = 10 } };
+        var proxy = new FakeProxyChecker
+        {
+            Result = new ProxyHttpCheckResult { IsHttp204 = true, LatencyMs = 60, HttpStatus = 204 },
+        };
+        var checkerWithoutUrl = new ServerChecker(tcp, proxy, new ServerCheckOptions
+        {
+            CheckSpeed = true,
+            StabilityProbes = 1,
+        });
+
+        var skipped = await checkerWithoutUrl.CheckAsync(CreateServer("a"));
+
+        Assert.True(skipped.Success);
+        Assert.Equal(0, proxy.DownloadCalls);
+        Assert.Null(skipped.DownloadKbps);
+
+        proxy.DownloadResult = SpeedCheckResult.Failed(CheckFailureKind.Timeout, "download timed out");
+        proxy.UploadResult = SpeedCheckResult.Failed(CheckFailureKind.RequestFailed, "upload failed");
+        var checkerWithUrls = new ServerChecker(tcp, proxy, new ServerCheckOptions
+        {
+            CheckSpeed = true,
+            CheckUpload = true,
+            StabilityProbes = 1,
+            DownloadSpeedUrl = new Uri("https://example.com/download"),
+            UploadSpeedUrl = new Uri("https://example.com/upload"),
+        });
+
+        var measured = await checkerWithUrls.CheckAsync(CreateServer("a"));
+
+        Assert.True(measured.Success);
+        Assert.Null(measured.DownloadKbps);
+        Assert.Null(measured.UploadKbps);
+        Assert.Equal(1, proxy.DownloadCalls);
+        Assert.Equal(1, proxy.UploadCalls);
+    }
+
+    [Fact]
+    public async Task UnexpectedSpeedFailuresCannotInvalidateVerifiedServer()
+    {
+        var tcp = new FakeTcpChecker { Result = new TcpCheckResult { Connected = true, LatencyMs = 10 } };
+        var proxy = new FakeProxyChecker
+        {
+            Result = Probe(60),
+            SpeedException = new InvalidOperationException("speed probe exploded"),
+        };
+        var checker = new ServerChecker(tcp, proxy, new ServerCheckOptions
+        {
+            CheckSpeed = true,
+            CheckUpload = true,
+            StabilityProbes = 1,
+            DownloadSpeedUrl = new Uri("https://example.com/download"),
+            UploadSpeedUrl = new Uri("https://example.com/upload"),
+        });
+
+        var result = await checker.CheckAsync(CreateServer("a"));
+
+        Assert.True(result.Success);
+        Assert.Null(result.DownloadKbps);
+        Assert.Null(result.UploadKbps);
         Assert.Equal(1, proxy.DownloadCalls);
         Assert.Equal(1, proxy.UploadCalls);
     }
@@ -135,6 +335,16 @@ public sealed class ServerCheckerTests
         Parameters = [],
     };
 
+    private static ProxyHttpCheckResult Probe(int latencyMs, int? firstByteMs = null, int? connectMs = null) => new()
+    {
+        IsHttp204 = true,
+        LatencyMs = latencyMs,
+        FirstByteMs = firstByteMs,
+        ConnectMs = connectMs,
+        HttpStatus = 204,
+        FailureKind = CheckFailureKind.None,
+    };
+
     private sealed class FakeTcpChecker : ITcpHandshakeChecker
     {
         private int _active;
@@ -195,9 +405,13 @@ public sealed class ServerCheckerTests
     {
         public ProxyHttpCheckResult Result { get; set; } = new();
 
+        public Queue<ProxyHttpCheckResult> Results { get; } = new();
+
         public SpeedCheckResult DownloadResult { get; set; } = new() { Success = true };
 
         public SpeedCheckResult UploadResult { get; set; } = new() { Success = true };
+
+        public Exception? SpeedException { get; set; }
 
         public TimeSpan NoProxyDelay { get; set; }
 
@@ -215,7 +429,7 @@ public sealed class ServerCheckerTests
                 await Task.Delay(NoProxyDelay, cancellationToken);
             }
 
-            return Result;
+            return Results.Count > 0 ? Results.Dequeue() : Result;
         }
 
         public Task<ProxyHttpCheckResult> CheckDirectHttp204Async(Uri verificationUrl, TimeSpan timeout, CancellationToken cancellationToken = default)
@@ -226,13 +440,17 @@ public sealed class ServerCheckerTests
         public Task<SpeedCheckResult> CheckDownloadSpeedAsync(Uri downloadUrl, Uri? proxyUri, int maxBytes, TimeSpan timeout, CancellationToken cancellationToken = default)
         {
             DownloadCalls++;
-            return Task.FromResult(DownloadResult);
+            return SpeedException is not null
+                ? Task.FromException<SpeedCheckResult>(SpeedException)
+                : Task.FromResult(DownloadResult);
         }
 
         public Task<SpeedCheckResult> CheckUploadSpeedAsync(Uri uploadUrl, Uri? proxyUri, int bytes, TimeSpan timeout, CancellationToken cancellationToken = default)
         {
             UploadCalls++;
-            return Task.FromResult(UploadResult);
+            return SpeedException is not null
+                ? Task.FromException<SpeedCheckResult>(SpeedException)
+                : Task.FromResult(UploadResult);
         }
     }
 }

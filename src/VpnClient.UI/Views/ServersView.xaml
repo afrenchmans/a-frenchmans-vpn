@@ -47,6 +47,7 @@
                       ScrollViewer.CanContentScroll="True">
                 <ListView.ItemContainerStyle>
                     <Style TargetType="{x:Type ListViewItem}">
+                        <EventSetter Event="MouseDoubleClick" Handler="OnServerDoubleClick"/>
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding IsWorking}" Value="True">
                                 <Setter Property="Background" Value="{DynamicResource SystemFillColorSuccessBackgroundBrush}"/>

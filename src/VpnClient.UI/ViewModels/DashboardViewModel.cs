@@ -5,7 +5,6 @@ using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using VpnClient.Contracts;
-using VpnClient.UI.Collections;
 using VpnClient.UI.Services;
 
 namespace VpnClient.UI.ViewModels;
@@ -22,7 +21,6 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
 
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(120);
     private static readonly TimeSpan DisconnectTimeout = TimeSpan.FromSeconds(15);
-    private const int MaxPickerServers = 200;
 
     private TunnelState _state = TunnelState.Disconnected;
     private VpnConnectionMode _mode = VpnConnectionMode.Tunnel;
@@ -75,16 +73,11 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         RestoreWindowCommand = new RelayCommand(() => _tray.RestoreWindow());
         QuitCommand = new RelayCommand(() => _tray.Quit());
 
-        _servers.SelectedServerChanged += (_, server) =>
-        {
-            if (server is not null && !string.Equals(SelectedServerId, server.Id, StringComparison.OrdinalIgnoreCase))
-            {
-                SelectedServerId = server.Id;
-            }
-        };
-        _servers.Servers.CollectionChanged += (_, _) => RebuildPickerServers();
+        _servers.ActiveServerRequested += (_, server) => SetActiveServer(server);
+        _servers.ServersRefreshed += (_, _) => EnsureActiveServer();
 
         _mode = _settings.Current.ConnectionMode;
+        _selectedServerId = _settings.Current.ActiveServerId ?? string.Empty;
         _servers.ConnectionMode = _mode;
     }
 
@@ -152,26 +145,53 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         get => _selectedServerId;
         set
         {
-            if (SetProperty(ref _selectedServerId, value ?? string.Empty))
+            var normalized = value ?? string.Empty;
+            if (!SetProperty(ref _selectedServerId, normalized))
             {
-                var server = _servers.Servers.FirstOrDefault(candidate => candidate.Id == SelectedServerId);
-                if (server is not null)
-                {
-                    _servers.SelectedServer = server;
-                }
-
-                RebuildPickerServers();
-                ConnectCommand.NotifyCanExecuteChanged();
-                ReconnectCommand.NotifyCanExecuteChanged();
+                return;
             }
+
+            if (!string.Equals(_settings.Current.ActiveServerId, normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                _settings.Current.ActiveServerId = normalized;
+                _ = _settings.SaveAsync();
+            }
+
+            var server = _servers.Servers.FirstOrDefault(candidate => string.Equals(candidate.Id, normalized, StringComparison.OrdinalIgnoreCase));
+            if (server is not null && !ReferenceEquals(_servers.SelectedServer, server))
+            {
+                _servers.SelectedServer = server;
+            }
+
+            OnPropertyChanged(nameof(ActiveServerName));
+            OnPropertyChanged(nameof(DisplayServerName));
+            ConnectCommand.NotifyCanExecuteChanged();
+            ReconnectCommand.NotifyCanExecuteChanged();
         }
     }
 
     public string CurrentServerName
     {
         get => _currentServerName;
-        private set => SetProperty(ref _currentServerName, IpcService.Sanitize(value) ?? string.Empty);
+        private set
+        {
+            if (SetProperty(ref _currentServerName, IpcService.Sanitize(value) ?? string.Empty))
+            {
+                OnPropertyChanged(nameof(DisplayServerName));
+            }
+        }
     }
+
+    public string ActiveServerName
+    {
+        get
+        {
+            var server = _servers.Servers.FirstOrDefault(candidate => string.Equals(candidate.Id, SelectedServerId, StringComparison.OrdinalIgnoreCase));
+            return IpcService.Sanitize(server?.DisplayName) ?? string.Empty;
+        }
+    }
+
+    public string DisplayServerName => string.IsNullOrWhiteSpace(CurrentServerName) ? ActiveServerName : CurrentServerName;
 
     public string? Country
     {
@@ -367,8 +387,6 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    public BulkObservableCollection<ServerItemViewModel> PickerServers { get; } = [];
-
     public event EventHandler? ServersUpdated;
 
     public event EventHandler? SourceUpdated;
@@ -412,20 +430,32 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         _pollingTask = Task.Run(() => PollingLoopAsync(_pollingCts.Token), CancellationToken.None);
     }
 
-    private void RebuildPickerServers()
+    private void EnsureActiveServer()
     {
-        var picker = _servers.Servers.Take(MaxPickerServers).ToList();
-        if (!string.IsNullOrWhiteSpace(SelectedServerId)
-            && !picker.Any(candidate => string.Equals(candidate.Id, SelectedServerId, StringComparison.OrdinalIgnoreCase)))
+        if (_servers.Servers.Count == 0)
         {
-            var selected = _servers.Servers.FirstOrDefault(candidate => string.Equals(candidate.Id, SelectedServerId, StringComparison.OrdinalIgnoreCase));
-            if (selected is not null)
+            return;
+        }
+
+        var active = _servers.Servers.FirstOrDefault(candidate => string.Equals(candidate.Id, SelectedServerId, StringComparison.OrdinalIgnoreCase))
+            ?? _servers.Servers.FirstOrDefault();
+        if (active is not null)
+        {
+            SelectedServerId = active.Id;
+            if (!ReferenceEquals(_servers.SelectedServer, active))
             {
-                picker.Add(selected);
+                _servers.SelectedServer = active;
             }
         }
 
-        PickerServers.ReplaceAll(picker);
+        OnPropertyChanged(nameof(ActiveServerName));
+        OnPropertyChanged(nameof(DisplayServerName));
+    }
+
+    private void SetActiveServer(ServerItemViewModel server)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        SelectedServerId = server.Id;
     }
 
     public async Task RefreshAllAsync(CancellationToken cancellationToken = default)
@@ -458,9 +488,7 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
 
     private async Task ConnectAsync(CancellationToken cancellationToken = default)
     {
-        var serverId = !string.IsNullOrWhiteSpace(SelectedServerId)
-            ? SelectedServerId
-            : _servers.SelectedServer?.Id;
+        var serverId = SelectedServerId;
         if (string.IsNullOrWhiteSpace(serverId))
         {
             StatusMessage = _loc.T("ErrorServerNotFound");
@@ -673,10 +701,27 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
             StatusMessage = string.Empty;
         }
 
-        if (status.ServerId is not null && !string.IsNullOrWhiteSpace(status.ServerId))
+        if (!string.IsNullOrWhiteSpace(status.ServerId)
+            && !string.Equals(_selectedServerId, status.ServerId, StringComparison.OrdinalIgnoreCase))
         {
             _selectedServerId = status.ServerId;
+            if (!string.Equals(_settings.Current.ActiveServerId, status.ServerId, StringComparison.OrdinalIgnoreCase))
+            {
+                _settings.Current.ActiveServerId = status.ServerId;
+                _ = _settings.SaveAsync();
+            }
+
+            var server = _servers.Servers.FirstOrDefault(candidate => string.Equals(candidate.Id, status.ServerId, StringComparison.OrdinalIgnoreCase));
+            if (server is not null)
+            {
+                _servers.SelectedServer = server;
+            }
+
             OnPropertyChanged(nameof(SelectedServerId));
+            OnPropertyChanged(nameof(ActiveServerName));
+            OnPropertyChanged(nameof(DisplayServerName));
+            ConnectCommand.NotifyCanExecuteChanged();
+            ReconnectCommand.NotifyCanExecuteChanged();
         }
 
         OnPropertyChanged(nameof(ProfileName));
@@ -1046,8 +1091,7 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
 
     private bool CanConnect()
     {
-        return !IsBusy
-            && (!string.IsNullOrWhiteSpace(SelectedServerId) || _servers.SelectedServer is not null);
+        return !IsBusy && !string.IsNullOrWhiteSpace(SelectedServerId);
     }
 
     private void NotifyCommandsChanged()

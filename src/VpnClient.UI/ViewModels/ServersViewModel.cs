@@ -175,6 +175,10 @@ public sealed class ServersViewModel : ObservableObject, IAsyncDisposable
 
     public event EventHandler<ServerItemViewModel?>? SelectedServerChanged;
 
+    public event EventHandler<ServerItemViewModel>? ActiveServerRequested;
+
+    public event EventHandler? ServersRefreshed;
+
     public string ManualServerText
     {
         get => _manualServerText;
@@ -247,6 +251,20 @@ public sealed class ServersViewModel : ObservableObject, IAsyncDisposable
         }
 
         StatusMessage = string.Empty;
+        ServersRefreshed?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void ActivateServer(ServerItemViewModel? server)
+    {
+        server ??= SelectedServer;
+        if (server is null)
+        {
+            return;
+        }
+
+        SelectedServer = server;
+        ActiveServerRequested?.Invoke(this, server);
+        StatusMessage = _loc.T("CurrentServer") + ": " + server.DisplayName;
     }
 
     private async Task CheckSelectedAsync()

@@ -7,7 +7,7 @@
         Manufacturer="FrenchmansVpn"
         Version="$(var.ProductVersion)"
         UpgradeCode="7F46D47E-2DB7-4BF7-A36B-4FA69A5E7C31"
-        ProductCode="{1BABFBE8-A7F3-4E4F-9635-07C00E75763F}"
+        ProductCode="{B171261F-4DF8-4DA4-9C27-AC25B64361CD}"
         Scope="perMachine"
         Language="1033">
         <SummaryInformation Description="FrenchmansVpn for Windows" Manufacturer="FrenchmansVpn"/>

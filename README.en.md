@@ -6,7 +6,7 @@
   **Open-source VPN client for Windows 10/11 built on sing-box, WPF, and a Windows service**
 
   [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-  [![Release](https://img.shields.io/badge/release-v1.0.10-brightgreen.svg)](https://github.com/afrenchmans/a-frenchmans-vpn/releases/latest)
+  [![Release](https://img.shields.io/badge/release-v1.0.11-brightgreen.svg)](https://github.com/afrenchmans/a-frenchmans-vpn/releases/latest)
   ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4.svg)
   ![.NET](https://img.shields.io/badge/.NET-8.0-512BD4.svg)
 
@@ -50,13 +50,13 @@ Only the latest release is published in **[Releases](https://github.com/afrenchm
 
 | File | Description |
 |---|---|
-| `FrenchmansVpn-1.0.10-win-x64.msi` | Windows 10/11 x64 installer (self-contained, no separate .NET install needed) |
-| `FrenchmansVpn-1.0.10-win-x64.msi.sha256` | SHA-256 checksum |
+| `FrenchmansVpn-1.0.11-win-x64.msi` | Windows 10/11 x64 installer (self-contained, no separate .NET install needed) |
+| `FrenchmansVpn-1.0.11-win-x64.msi.sha256` | SHA-256 checksum |
 
 ```powershell
-Get-FileHash .\FrenchmansVpn-1.0.10-win-x64.msi -Algorithm SHA256
-Get-Content .\FrenchmansVpn-1.0.10-win-x64.msi.sha256
-msiexec.exe /i .\FrenchmansVpn-1.0.10-win-x64.msi
+Get-FileHash .\FrenchmansVpn-1.0.11-win-x64.msi -Algorithm SHA256
+Get-Content .\FrenchmansVpn-1.0.11-win-x64.msi.sha256
+msiexec.exe /i .\FrenchmansVpn-1.0.11-win-x64.msi
 ```
 
 > [!NOTE]
@@ -64,7 +64,7 @@ msiexec.exe /i .\FrenchmansVpn-1.0.10-win-x64.msi
 >
 > The service is installed as **FrenchmansVpn Service** (service name `VpnClient.Service`), starts automatically, and runs as `LocalSystem`. The UI executable is `FrenchmansVpn.exe`; the service name and paths (`VpnClient.Service`, `C:\Program Files\VpnClient`, `%ProgramData%\VpnClient`) are kept for upgrade and data-path compatibility.
 
-Uninstall with `msiexec.exe /x .\FrenchmansVpn-1.0.10-win-x64.msi`. Uninstall removes the app's own WFP filters and performs cleanup, but leaves `%ProgramData%\VpnClient` (database, logs, recovery data) in place; delete it manually if desired.
+Uninstall with `msiexec.exe /x .\FrenchmansVpn-1.0.11-win-x64.msi`. Uninstall removes the app's own WFP filters and performs cleanup, but leaves `%ProgramData%\VpnClient` (database, logs, recovery data) in place; delete it manually if desired.
 
 ## Building from source
 
@@ -79,7 +79,7 @@ dotnet format VpnClient.sln --verify-no-changes
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
     -File .\installer\Build-Installer.ps1 `
     -Architecture win-x64 `
-    -Version 1.0.10 `
+    -Version 1.0.11 `
     -OutputDirectory artifacts\installer
 ```
 
@@ -97,7 +97,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 | `test/VpnClient.Stage6.Tests` | Service and UI tests (IPC, health/failover, autostart, localization, settings, recovery) |
 | `installer/` | WiX MSI package, build script, third-party notices |
 
-**134 unit tests** (89 + 45). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
+**136 unit tests** (89 + 47). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
 
 ## Privacy
 

@@ -6,7 +6,7 @@
   **Открытый VPN-клиент для Windows 10/11 на базе sing-box, WPF и службы Windows**
 
   [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-  [![Release](https://img.shields.io/badge/release-v1.0.10-brightgreen.svg)](https://github.com/afrenchmans/a-frenchmans-vpn/releases/latest)
+  [![Release](https://img.shields.io/badge/release-v1.0.11-brightgreen.svg)](https://github.com/afrenchmans/a-frenchmans-vpn/releases/latest)
   ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4.svg)
   ![.NET](https://img.shields.io/badge/.NET-8.0-512BD4.svg)
 
@@ -71,21 +71,21 @@
 
 | Файл | Описание |
 |---|---|
-| `FrenchmansVpn-1.0.10-win-x64.msi` | Установщик для Windows 10/11 x64 (self-contained, .NET 8 не требуется устанавливать отдельно) |
-| `FrenchmansVpn-1.0.10-win-x64.msi.sha256` | Контрольная сумма SHA-256 |
+| `FrenchmansVpn-1.0.11-win-x64.msi` | Установщик для Windows 10/11 x64 (self-contained, .NET 8 не требуется устанавливать отдельно) |
+| `FrenchmansVpn-1.0.11-win-x64.msi.sha256` | Контрольная сумма SHA-256 |
 
 1. Скачайте MSI и файл `.sha256` из последнего релиза.
 2. Проверьте контрольную сумму:
 
    ```powershell
-   Get-FileHash .\FrenchmansVpn-1.0.10-win-x64.msi -Algorithm SHA256
-   Get-Content .\FrenchmansVpn-1.0.10-win-x64.msi.sha256
+   Get-FileHash .\FrenchmansVpn-1.0.11-win-x64.msi -Algorithm SHA256
+   Get-Content .\FrenchmansVpn-1.0.11-win-x64.msi.sha256
    ```
 
 3. Установите пакет (потребуются права администратора, так как устанавливается служба Windows):
 
    ```powershell
-   msiexec.exe /i .\FrenchmansVpn-1.0.10-win-x64.msi
+   msiexec.exe /i .\FrenchmansVpn-1.0.11-win-x64.msi
    ```
 
 4. Запустите **FrenchmansVpn** из меню «Пуск».
@@ -98,7 +98,7 @@
 Удаление:
 
 ```powershell
-msiexec.exe /x .\FrenchmansVpn-1.0.10-win-x64.msi
+msiexec.exe /x .\FrenchmansVpn-1.0.11-win-x64.msi
 ```
 
 При удалении приложение удаляет собственные фильтры WFP и выполняет очистку, но **не удаляет** `%ProgramData%\VpnClient` с базой данных, журналами и настройками. Эти данные можно удалить вручную после удаления приложения.
@@ -120,7 +120,7 @@ dotnet format VpnClient.sln --verify-no-changes
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
     -File .\installer\Build-Installer.ps1 `
     -Architecture win-x64 `
-    -Version 1.0.10 `
+    -Version 1.0.11 `
     -OutputDirectory artifacts\installer
 ```
 
@@ -140,7 +140,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 | `test/VpnClient.Stage6.Tests` | Тесты службы и UI (IPC, health/failover, автозапуск, локализация, настройки, восстановление) |
 | `installer/` | WiX-пакет MSI, скрипт сборки, уведомления третьих сторон |
 
-Всего **134 модульных теста** (89 + 45). Подробное описание потоков данных, проверок и компонентов — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Всего **136 модульных тестов** (89 + 47). Подробное описание потоков данных, проверок и компонентов — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### Сетевая модель
 

@@ -22,7 +22,7 @@ dotnet test VpnClient.sln -c Release --no-build
 dotnet format VpnClient.sln --verify-no-changes
 ```
 
-Ожидаемый результат тестов: 134 пройденных теста (89 в `VpnClient.Tests` + 45 в `VpnClient.Stage6.Tests`).
+Ожидаемый результат тестов: 136 пройденных тестов (89 в `VpnClient.Tests` + 47 в `VpnClient.Stage6.Tests`).
 
 `packages.lock.json` в проектах хранятся RID-нейтральными. `Build-Installer.ps1` при необходимости временно восстанавливает RID-специфичные цели и возвращает lock-файлы в исходное состояние.
 
@@ -32,15 +32,15 @@ dotnet format VpnClient.sln --verify-no-changes
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
     -File .\installer\Build-Installer.ps1 `
     -Architecture win-x64 `
-    -Version 1.0.10 `
+    -Version 1.0.11 `
     -OutputDirectory artifacts\installer
 ```
 
 Результат:
 
 ```text
-artifacts\installer\FrenchmansVpn-1.0.10-win-x64.msi
-artifacts\installer\FrenchmansVpn-1.0.10-win-x64.msi.sha256
+artifacts\installer\FrenchmansVpn-1.0.11-win-x64.msi
+artifacts\installer\FrenchmansVpn-1.0.11-win-x64.msi.sha256
 ```
 
 Для ARM64:
@@ -49,7 +49,7 @@ artifacts\installer\FrenchmansVpn-1.0.10-win-x64.msi.sha256
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
     -File .\installer\Build-Installer.ps1 `
     -Architecture win-arm64 `
-    -Version 1.0.10 `
+    -Version 1.0.11 `
     -OutputDirectory artifacts\installer
 ```
 
@@ -58,7 +58,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 | Параметр | Назначение |
 |---|---|
 | `-Architecture win-x64 \| win-arm64` | Целевая архитектура (по умолчанию `win-x64`) |
-| `-Version` | Версия продукта и MSI (по умолчанию `1.0.10`) |
+| `-Version` | Версия продукта и MSI (по умолчанию `1.0.11`) |
 | `-OutputDirectory` | Каталог артефактов (по умолчанию `artifacts\installer`) |
 | `-DotnetPath` | Путь к `dotnet.exe`, если его нет в `PATH` |
 | `-SelfContained` | Публикация с .NET Runtime внутри (по умолчанию `true`); `-SelfContained:$false` — framework-dependent |
@@ -85,7 +85,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
     -File .\installer\Build-Installer.ps1 `
     -Architecture win-x64 `
-    -Version 1.0.10 `
+    -Version 1.0.11 `
     -CertificateThumbprint '<SHA1_CERT_THUMBPRINT_40_HEX>' `
     -SigntoolPath '<path-to-signtool.exe>' `
     -TimestampUrl 'http://timestamp.digicert.com'

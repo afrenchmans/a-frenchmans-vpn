@@ -345,8 +345,7 @@ public sealed class TrayService : IDisposable
                 var serverId = server.Id;
                 var label = IpcService.Sanitize(server.DisplayName);
                 var serverItem = Item(label, null);
-                serverItem.IsChecked = string.Equals(_dashboard.SelectedServerId, serverId, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(_servers.SelectedServer?.Id, serverId, StringComparison.OrdinalIgnoreCase);
+                serverItem.IsChecked = string.Equals(_dashboard.SelectedServerId, serverId, StringComparison.OrdinalIgnoreCase);
                 serverItem.Click += (_, _) =>
                 {
                     _dashboard.SelectedServerId = serverId;

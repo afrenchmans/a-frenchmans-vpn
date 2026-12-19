@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using Microsoft.Win32;
 using VpnClient.Contracts;
 using VpnClient.UI.Services;
@@ -19,6 +20,16 @@ public partial class ServersView : System.Windows.Controls.UserControl
                 await vm.RefreshAsync();
             }
         };
+    }
+
+    private void OnServerDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (DataContext is ServersViewModel vm
+            && sender is ListViewItem { DataContext: ServerItemViewModel server })
+        {
+            vm.ActivateServer(server);
+            e.Handled = true;
+        }
     }
 
     private async void OnImportQrFileClick(object sender, RoutedEventArgs e)

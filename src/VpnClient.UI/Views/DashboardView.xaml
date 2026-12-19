@@ -25,7 +25,7 @@
                     <StackPanel Grid.Column="0">
                         <TextBlock FontSize="32" FontWeight="SemiBold" Text="{Binding StateText}"/>
                         <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,6,0,0" TextWrapping="Wrap">
-                            <Run Text="{loc:Loc CurrentServer}"/><Run Text=": "/><Run FontWeight="SemiBold" Text="{Binding CurrentServerName, Mode=OneWay}"/>
+                            <Run Text="{loc:Loc CurrentServer}"/><Run Text=": "/><Run FontWeight="SemiBold" Text="{Binding DisplayServerName, Mode=OneWay}"/>
                         </TextBlock>
                         <TextBlock Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,2,0,0" TextWrapping="Wrap">
                             <Run Text="{loc:Loc Country}"/><Run Text=": "/><Run Text="{Binding Country, Mode=OneWay}"/>
@@ -67,51 +67,30 @@
                 </Grid>
             </Border>
 
-            <Border BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                    Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
-                    Padding="16" Margin="0,0,0,12" CornerRadius="12">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="220"/>
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0" Margin="0,0,12,0">
-                        <TextBlock Text="{loc:Loc ServerPicker}" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                        <ComboBox ItemsSource="{Binding PickerServers}" SelectedValue="{Binding SelectedServerId}" SelectedValuePath="Id"
-                                  DisplayMemberPath="DisplayName" IsEditable="False"
-                                  VirtualizingStackPanel.IsVirtualizing="True"
-                                  VirtualizingStackPanel.VirtualizationMode="Recycling"
-                                  ScrollViewer.CanContentScroll="True"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="1">
-                        <TextBlock Text="{loc:Loc Mode}" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                        <ComboBox ItemsSource="{Binding ModeOptions}" SelectedItem="{Binding Mode}">
-                            <ComboBox.ItemTemplate>
-                                <DataTemplate>
-                                    <TextBlock>
-                                        <TextBlock.Style>
-                                            <Style TargetType="TextBlock">
-                                                <Setter Property="Text" Value="{loc:Loc SystemProxy}"/>
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding}" Value="{x:Static contracts:VpnConnectionMode.Tunnel}">
-                                                        <Setter Property="Text" Value="{loc:Loc Tunnel}"/>
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </TextBlock.Style>
-                                    </TextBlock>
-                                </DataTemplate>
-                            </ComboBox.ItemTemplate>
-                        </ComboBox>
-                    </StackPanel>
-                </Grid>
-            </Border>
-
             <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
                 <Button Content="{loc:Loc ConnectBest}" Command="{Binding ConnectBestCommand}" Margin="0,0,8,0"/>
                 <Button Content="{loc:Loc Reconnect}" Command="{Binding ReconnectCommand}" Margin="0,0,8,0"/>
                 <Button Content="{loc:Loc Refresh}" Command="{Binding RefreshCommand}" Margin="0,0,8,0"/>
                 <Button Content="{loc:Loc Cancel}" Command="{Binding CancelCommand}" Margin="0,0,8,0"/>
+                <TextBlock Text="{loc:Loc Mode}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="16,0,8,0"/>
+                <ComboBox ItemsSource="{Binding ModeOptions}" SelectedItem="{Binding Mode}" MinWidth="150" VerticalAlignment="Center">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock>
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Text" Value="{loc:Loc SystemProxy}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding}" Value="{x:Static contracts:VpnConnectionMode.Tunnel}">
+                                                <Setter Property="Text" Value="{loc:Loc Tunnel}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
             </StackPanel>
 
             <Grid Margin="0,0,0,12">

@@ -18,6 +18,8 @@ public sealed class UiSettings
 
     public VpnClient.Contracts.VpnConnectionMode ConnectionMode { get; set; } = VpnClient.Contracts.VpnConnectionMode.Tunnel;
 
+    public string? ActiveServerId { get; set; }
+
     public bool KillSwitchRequested { get; set; }
 
     // Параметры render-опций. Применяются только если сервис поддерживает runtime-команду

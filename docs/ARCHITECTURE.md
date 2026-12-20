@@ -1,6 +1,6 @@
 # Архитектура FrenchmansVpn
 
-Документ описывает фактическую структуру решения `VpnClient.sln` (версия 1.0.11). Внутренние имена проектов и путей сохранены исторически; пользовательское название продукта — **FrenchmansVpn**.
+Документ описывает фактическую структуру решения `VpnClient.sln` (версия 1.0.12). Внутренние имена проектов и путей сохранены исторически; пользовательское название продукта — **FrenchmansVpn**.
 
 ## Общая схема
 
@@ -23,7 +23,8 @@
 │   └─ RecoveryManager / KillSwitchStateStore                          │
 │  SourceSyncScheduler  ──► SourceSyncService ──► vpnclient.db        │
 │  ServerAutoCheckScheduler ──► ServerAutoCheckService                 │
-│  ServerAutoCheckService ──► SingBoxServerChecker                     │
+│  ServerAutoCheckService ──► SingBoxServerChecker (L1, без скорости)  │
+│  ServerMaintenanceScheduler ──► ServerMaintenanceService             │
 └───────────────────────────────┬──────────────────────────────────────┘
                                 │
 ┌───────────────────────────────▼──────────────────────────────────────┐
@@ -49,7 +50,7 @@
 
 - `Models/` — `ServerConfig`, `ServerSource`, `ServerIdentity` и связанные типы.
 - `Parsing/` — `ShareLinkParser` (VLESS, VMess, Trojan, Shadowsocks), `WireGuardParser`, `SubscriptionParser` (plain text, Base64, JSON, WireGuard, автоматическое определение).
-- `Checking/` — `ServerChecker`, `ServerProbeQuality`, `HttpProxyChecker`, `SocketsTcpHandshakeChecker`, `ServerAutoCheckPlanner`, `ConnectBestSelector`, `ServerRating`, `CheckResult`.
+- `Checking/` — `ServerChecker`, `ServerProbeQuality`, `ServerSpeedCheckPolicy`, `ServerCheckOptions`, `HttpProxyChecker`, `SocketsTcpHandshakeChecker`, `ServerAutoCheckPlanner`, `ConnectBestSelector`, `ServerRating`, `CheckResult`.
 - `Persistence/` — SQLite-репозитории серверов, результатов проверок и правил раздельного туннелирования (`Microsoft.Data.Sqlite`).
 - `Security/` — `WindowsDpapiSecretProtector`, `SensitiveDataSanitizer`, `CoreArtifactVerifier`.
 - `SingBox/` — `SingBoxRelease` (закреплённые версии и SHA-256), `SingBoxConfigRenderer`, `DnsManager`, `RouteManager`.
@@ -65,7 +66,8 @@
 - `System/WfpKillSwitch.cs` — фильтры Windows Filtering Platform; удаляются только фильтры и sublayer, созданные приложением.
 - `System/WindowsSystemProxyManager.cs` — включение/выключение системного прокси Windows.
 - `System/RecoveryManager.cs` — журнал `recovery/network-recovery.json` для восстановления после аварийных ситуаций.
-- `Checking/ServerAutoCheckService.cs` — фоновая проверка серверов пакетами через общий gate; `SingBoxServerChecker` поднимает временный sing-box с локальным mixed-inbound, выполняет TCP-проверку и HTTP-проверки сервера, измеряет задержку, джиттер и (опционально) скорость.
+- `Checking/ServerAutoCheckService.cs` — фоновая L1-проверка доступности серверов пакетами через общий gate; `SingBoxServerChecker` поднимает временный sing-box с локальным mixed-inbound, выполняет HTTP-проверки сервера и измеряет задержку/джиттер. TCP-проверка выполняется только как диагностика для TCP-протоколов; для WireGuard (UDP) она не запускается. Успех определяется проксированной проверкой `204`, а не TCP-рукопожатием. Скорость в фоне и при массовой проверке не измеряется; её измеряет интерактивный L2-чекер (`ConnectBest` для топ-16 кандидатов и одиночная проверка сервера) и переиспользует выборку 12 часов (`Vpn:Checks:SpeedRefreshHours`).
+- `ServerMaintenanceService.cs`, `ServerMaintenanceScheduler.cs` — ежедневная очистка данных: удаление истории проверок старше 30 дней и серверов из источников, не встречавшихся 14 дней (избранные и ручные серверы по умолчанию сохраняются); настройки `Vpn:Maintenance:*`.
 - `SourceSyncScheduler.cs`, `ServerAutoCheckScheduler.cs` — планировщики с настройками из `appsettings.json` / переменных окружения.
 - `Apps/WindowsApplicationDiscoveryService.cs` — обнаружение запущенных, установленных и упакованных приложений для UI раздельного туннелирования.
 
@@ -89,13 +91,15 @@
 
 ### Проверка серверов и Connect Best
 
-- Ручная проверка: команды `CheckServer`, `CheckAllServers`.
-- Одна проверка сервера: TCP-проверка и `StabilityProbes` HTTP-проверок `204` через временный sing-box (по умолчанию 3 пробы; успех — строгое большинство успешных проб; пробы прекращаются досрочно, только когда кворум уже математически недостижим). Задержка — медиана успешных проб, джиттер — среднее абсолютное отличие соседних успешных проб. `ProbeCount`/`ProbeSuccessCount` сохраняются в истории.
-- Проверка скорости выполняется только после успешной проверки доступности и не может сделать сервер нерабочим: загрузка включена по умолчанию (`Vpn:Checks:CheckSpeed`, `DownloadSpeedUrl` = `https://speed.cloudflare.com/__down?bytes=524288`, скорость считается только по телу ответа, при таймауте после начала чтения учитывается частичная выборка), выгрузка отключена по умолчанию (`CheckUpload`, `UploadSpeedUrl` = `https://speed.cloudflare.com/__up`). Пустой URL отключает соответствующую проверку; размер выборки и таймаут задаются `SpeedSampleBytes` и `SpeedTimeoutSeconds`.
-- Автопроверка: `ServerAutoCheckService` берёт серверы, у которых истёк срок перепроверки, делит их на пакеты (`BatchSize = 8`), проверяет через `SingBoxServerChecker` с теми же `Vpn:Checks`, сохраняет результаты в SQLite и отправляет события обновления.
+- Ручная проверка: команды `CheckServer` (L2, одиночный сервер), `CheckAllServers` (L1, массовая доступность без скорости).
+- Уровни проверок: L1 — доступность (TCP-диагностика для не-WireGuard + одна HTTP-проба `204` через временный sing-box); L2 — качество (три пробы с медианой задержки, джиттером и опциональной скоростью); L0 — пассивные данные реальных сессий (runtime health). В интерактивном L2 по умолчанию 3 пробы; успех — строгое большинство успешных проб, пробы прекращаются досрочно, только когда кворум уже математически недостижим. Задержка — медиана успешных проб, джиттер — среднее абсолютное отличие соседних успешных проб. `ProbeCount`/`ProbeSuccessCount` сохраняются в истории.
+- Проверка скорости выполняется только после успешной проверки доступности (включая WireGuard) и не может сделать сервер нерабочим: загрузка включена по умолчанию (`Vpn:Checks:CheckSpeed`, `DownloadSpeedUrl` = `https://speed.cloudflare.com/__down?bytes=524288`), выгрузка отключена (`CheckUpload`, `UploadSpeedUrl` = `https://speed.cloudflare.com/__up`). Пустой URL отключает соответствующую проверку; размер выборки, таймаут и интервал переиспользования задаются `SpeedSampleBytes`, `SpeedTimeoutSeconds` и `SpeedRefreshHours` (по умолчанию 12 ч). Фоновая автопроверка и `CheckAllServers` скорость не измеряют.
+- Автопроверка: `ServerAutoCheckService` берёт серверы, у которых истёк срок перепроверки, делит их на пакеты (`BatchSize = 8`), проверяет через L1-конфигурацию `SingBoxServerChecker` (`MaxConcurrency = 4`, одна HTTP-проба, без скорости), сохраняет результаты в SQLite и отправляет события обновления.
 - По умолчанию: задержка старта 15 с, опрос каждые 60 с, успешные серверы перепроверяются через 30 мин, неуспешные — через 120 мин, не более 128 проверок за цикл, пауза 2 с между пакетами.
+- Обслуживание данных: `ServerMaintenanceScheduler` запускается через 5 минут после старта и раз в 24 часа; политика `PruneHistoryAsync` удаляет историю проверок старше 30 дней (`CheckHistoryRetentionDays`), `RemoveStaleAsync` — серверы источников, не встречавшиеся 14 дней (`ServerRetentionDays`), сохраняя избранные и ручные серверы (`KeepFavorites`, `KeepManual`).
 - SQLite schema v3: к `checks`/`check_history` добавлены `probe_count` и `probe_success_count` (старые базы мигрируют через `ALTER TABLE`); скорость и джиттер хранятся и передаются в `ServerSummary` (`DownloadKbps`, `UploadKbps`, `JitterMs`), отображаются в таблице серверов и истории проверок.
-- `ServerRating` учитывает свежесть проверок (взвешивание по давности), последние и последовательные неудачи, долю успешных проб, джиттер и риск-флаги; при отсутствии измерений скорости вес скорости перераспределяется между остальными компонентами. `IsReachable` требует успешной последней проверки; `ConnectBestSelector` выбирает лучший только среди `IsReachable` и ставит рабочие серверы первыми в `FailoverOrder`. `ConnectBest` пытается подключаться по порядку до первого успешного.
+- `ServerRating` учитывает успешность, задержку, джиттер, долю успешных проб, последние и последовательные неудачи и риск-флаги; итоговый score умножается на фактор уверенности (число проб, `ConfidenceFloor`) и свежести (полураспад 6 ч, `FreshnessFloor`): одна удачная или старая проверка не обгоняет стабильный свежий сервер. При отсутствии измерений скорости вес скорости перераспределяется между остальными компонентами. `IsStale` отмечает проверки старше 90 минут (`MaxCheckAge`). `IsReachable` требует успешной последней проверки; `ConnectBestSelector` выбирает лучший только среди `IsReachable`, ставит свежие рабочие серверы перед устаревшими (устаревшие используются как fallback с `UsedStaleData`), а нерабочие — в конец `FailoverOrder`. `ConnectBest` пытается подключаться по порядку до первого успешного.
+- Ошибки UI: `DashboardViewModel.ApplyException` показывает локализованное сообщение и код ошибки, но не запускает аварийный сценарий переподключения; `CrashReconnectRequested` удалён.
 
 ### Runtime health и failover
 
@@ -127,6 +131,6 @@
 
 ## Тесты
 
-- `test/VpnClient.Tests` — 89 тестов Core/Shared: парсеры, проверки, SQLite, DPAPI, рендеринг sing-box, split tunneling, встроенные источники.
-- `test/VpnClient.Stage6.Tests` — 47 тестов службы/UI: IPC-контракты, health/failover, автозапуск, локализация, настройки, восстановление, конкурентность коллекций.
-- Итого 136 тестов; запуск: `dotnet test VpnClient.sln -c Release`.
+- `test/VpnClient.Tests` — 100 тестов Core/Shared: парсеры, проверки, SQLite, DPAPI, рендеринг sing-box, split tunneling, встроенные источники.
+- `test/VpnClient.Stage6.Tests` — 50 тестов службы/UI: IPC-контракты, health/failover, автозапуск, локализация, настройки, восстановление, обслуживание данных, конкурентность коллекций.
+- Итого 150 тестов; запуск: `dotnet test VpnClient.sln -c Release`.

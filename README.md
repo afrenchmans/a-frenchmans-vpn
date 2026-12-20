@@ -6,7 +6,7 @@
   **Открытый VPN-клиент для Windows 10/11 на базе sing-box, WPF и службы Windows**
 
   [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-  [![Release](https://img.shields.io/badge/release-v1.0.11-brightgreen.svg)](https://github.com/afrenchmans/a-frenchmans-vpn/releases/latest)
+  [![Release](https://img.shields.io/badge/release-v1.0.12-brightgreen.svg)](https://github.com/afrenchmans/a-frenchmans-vpn/releases/latest)
   ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4.svg)
   ![.NET](https://img.shields.io/badge/.NET-8.0-512BD4.svg)
 
@@ -35,13 +35,14 @@
 - **Пользовательские источники:** собственные подписки с настраиваемым интервалом обновления (не чаще раза в 60 минут).
 - **Форматы подписок:** открытый текст, Base64, JSON, WireGuard; автоматическое определение формата.
 - **Автообновление источников** фоновой службой по расписанию.
-- **Проверка серверов:** TCP-проверка и многократные HTTP-проверки через временный sing-box (по умолчанию 3 пробы с кворумом большинства), медианная задержка, джиттер, проверка скорости загрузки (по умолчанию до 512 КиБ через `speed.cloudflare.com`, настраивается или отключается в `Vpn:Checks`), история проверок, статусы, риск-бейджи (публичный сервер, медленный, нестабильный, неудачная проверка).
-- **Автопроверка:** фоновая проверка серверов пакетами (по умолчанию 8 серверов с задержкой 2 с, до 128 проверок за цикл); успешные серверы перепроверяются каждые 30 минут, неуспешные — каждые 120 минут, с измерением скорости по настройкам `Vpn:Checks`.
+- **Проверка серверов:** уровни L1/L2. Фоновая и массовая проверки доступности (HTTP 204 через временный sing-box, без скорости) и интерактивная проверка качества (по умолчанию 3 HTTP-пробы с кворумом большинства, медианная задержка, джиттер, загрузка до 512 КиБ через `speed.cloudflare.com` с переиспользованием замера 12 ч; настраивается или отключается в `Vpn:Checks`). TCP-диагностика выполняется только для TCP-протоколов; для WireGuard (UDP) успех определяется проксированной проверкой `204`. История проверок, статусы, риск-бейджи (публичный сервер, медленный, нестабильный, неудачная проверка).
+- **Автопроверка:** фоновая L1-проверка серверов пакетами (по умолчанию 8 серверов с задержкой 2 с, до 128 проверок за цикл) без измерения скорости; успешные серверы перепроверяются каждые 30 минут, неуспешные — каждые 120 минут.
+- **Обслуживание данных:** ежедневная очистка истории проверок старше 30 дней и серверов источников, не встречавшихся 14 дней; избранные и ручные серверы сохраняются.
 
 ### Подключение и защита
 
 - **Режимы подключения:** TUN (sing-box + Wintun) и системный прокси Windows.
-- **Connect Best:** выбор и подключение лучшего сервера, у которого последняя проверка успешна, с учётом свежести, задержки, стабильности и скорости; рабочие серверы ставятся первыми в порядок failover.
+- **Connect Best:** выбор и подключение лучшего сервера, у которого последняя проверка успешна, с учётом свежести, уверенности, задержки, стабильности и скорости; свежие рабочие серверы приоритетнее устаревших (устаревшие — только fallback), рабочие серверы ставятся первыми в порядок failover.
 - **Мониторинг здоровья туннеля:** периодическая проверка через локальный loopback-прокси sing-box (по умолчанию HTTP 204 `https://www.gstatic.com/generate_204`), автоматический перевод в `Reconnecting` после серии ошибок и failover по упорядоченному списку серверов.
 - **Kill Switch:** фильтры WFP, принадлежащие только приложению; при аварийном завершении и деинсталляции удаляются только собственные фильтры и sublayer.
 - **Восстановление после сбоев:** `RecoveryManager`, очистка устаревших сессий, восстановление состояния Kill Switch.
@@ -67,25 +68,25 @@
 
 ## Установка
 
-Готовый установщик публикуется только в разделе **[Releases](https://github.com/afrenchmans/a-frenchmans-vpn/releases/latest)**.
+Готовый установщик публикуется в разделе **[Releases](https://github.com/afrenchmans/a-frenchmans-vpn/releases)**; ссылка «Скачать последний релиз» ведёт на последний выпуск.
 
 | Файл | Описание |
 |---|---|
-| `FrenchmansVpn-1.0.11-win-x64.msi` | Установщик для Windows 10/11 x64 (self-contained, .NET 8 не требуется устанавливать отдельно) |
-| `FrenchmansVpn-1.0.11-win-x64.msi.sha256` | Контрольная сумма SHA-256 |
+| `FrenchmansVpn-1.0.12-win-x64.msi` | Установщик для Windows 10/11 x64 (self-contained, .NET 8 не требуется устанавливать отдельно) |
+| `FrenchmansVpn-1.0.12-win-x64.msi.sha256` | Контрольная сумма SHA-256 |
 
 1. Скачайте MSI и файл `.sha256` из последнего релиза.
 2. Проверьте контрольную сумму:
 
    ```powershell
-   Get-FileHash .\FrenchmansVpn-1.0.11-win-x64.msi -Algorithm SHA256
-   Get-Content .\FrenchmansVpn-1.0.11-win-x64.msi.sha256
+   Get-FileHash .\FrenchmansVpn-1.0.12-win-x64.msi -Algorithm SHA256
+   Get-Content .\FrenchmansVpn-1.0.12-win-x64.msi.sha256
    ```
 
 3. Установите пакет (потребуются права администратора, так как устанавливается служба Windows):
 
    ```powershell
-   msiexec.exe /i .\FrenchmansVpn-1.0.11-win-x64.msi
+   msiexec.exe /i .\FrenchmansVpn-1.0.12-win-x64.msi
    ```
 
 4. Запустите **FrenchmansVpn** из меню «Пуск».
@@ -98,7 +99,7 @@
 Удаление:
 
 ```powershell
-msiexec.exe /x .\FrenchmansVpn-1.0.11-win-x64.msi
+msiexec.exe /x .\FrenchmansVpn-1.0.12-win-x64.msi
 ```
 
 При удалении приложение удаляет собственные фильтры WFP и выполняет очистку, но **не удаляет** `%ProgramData%\VpnClient` с базой данных, журналами и настройками. Эти данные можно удалить вручную после удаления приложения.
@@ -120,7 +121,7 @@ dotnet format VpnClient.sln --verify-no-changes
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
     -File .\installer\Build-Installer.ps1 `
     -Architecture win-x64 `
-    -Version 1.0.11 `
+    -Version 1.0.12 `
     -OutputDirectory artifacts\installer
 ```
 
@@ -140,7 +141,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 | `test/VpnClient.Stage6.Tests` | Тесты службы и UI (IPC, health/failover, автозапуск, локализация, настройки, восстановление) |
 | `installer/` | WiX-пакет MSI, скрипт сборки, уведомления третьих сторон |
 
-Всего **136 модульных тестов** (89 + 47). Подробное описание потоков данных, проверок и компонентов — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Всего **150 модульных тестов** (100 + 50). Подробное описание потоков данных, проверок и компонентов — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### Сетевая модель
 
@@ -154,7 +155,8 @@ VpnClient.Service (Windows Service, LocalSystem)
         │        ├─ системный прокси Windows
         │        └─ мониторинг здоровья и failover
         ├─ SourceSyncScheduler ──► публичные подписки и пользовательские источники
-        ├─ ServerAutoCheckScheduler ──► проверки серверов через sing-box
+        ├─ ServerAutoCheckScheduler ──► L1-проверки доступности через sing-box
+        ├─ ServerMaintenanceScheduler ──► очистка истории и устаревших серверов
         └─ %ProgramData%\VpnClient\vpnclient.db (SQLite), журналы, recovery
 ```
 

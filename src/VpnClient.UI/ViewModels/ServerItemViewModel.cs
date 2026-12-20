@@ -235,13 +235,16 @@ public sealed class ServerItemViewModel : ObservableObject
         else if (previous is not null && summaryCheckedAt is not null && previousCheckedAt is not null && summaryCheckedAt > previousCheckedAt)
         {
             // The summary reflects a newer check, so clear metrics that are absent in the new result.
+            // A successful L1 reachability check does not measure speed/jitter, so keep the last
+            // L2 quality values instead of blanking the columns after every background cycle.
+            var latestSucceeded = summary.LastSuccessAt == summaryCheckedAt;
             item._latencyMs = summary.LatencyMs;
             item._lastCheckedAt = summaryCheckedAt;
             item._lastSuccessAt = summary.LastSuccessAt;
             item._lastError = summary.LastError;
-            item._downloadKbps = summary.DownloadKbps;
-            item._uploadKbps = summary.UploadKbps;
-            item._jitterMs = summary.JitterMs;
+            item._downloadKbps = summary.DownloadKbps ?? (latestSucceeded ? previous._downloadKbps : null);
+            item._uploadKbps = summary.UploadKbps ?? (latestSucceeded ? previous._uploadKbps : null);
+            item._jitterMs = summary.JitterMs ?? (latestSucceeded ? previous._jitterMs : null);
         }
         else
         {
@@ -274,9 +277,23 @@ public sealed class ServerItemViewModel : ObservableObject
         }
 
         LastError = result.ErrorSanitized;
-        DownloadKbps = result.DownloadKbps;
-        UploadKbps = result.UploadKbps;
-        JitterMs = result.JitterMs;
+        // L1 reachability checks do not measure speed or jitter; keep the previous L2
+        // measurements on success, but clear everything when the check failed.
+        if (!result.Success || result.DownloadKbps is not null)
+        {
+            DownloadKbps = result.DownloadKbps;
+        }
+
+        if (!result.Success || result.UploadKbps is not null)
+        {
+            UploadKbps = result.UploadKbps;
+        }
+
+        if (!result.Success || result.JitterMs is not null)
+        {
+            JitterMs = result.JitterMs;
+        }
+
         History.Add(result);
         while (History.Count > 50)
         {

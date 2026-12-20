@@ -36,6 +36,12 @@ public sealed record ServerCheckOptions
 
     public int SpeedSampleBytes { get; init; } = 512 * 1024;
 
+    /// <summary>
+    /// How long a stored download/upload sample is reused before the next interactive
+    /// check measures speed again. Background checks never measure speed.
+    /// </summary>
+    public TimeSpan SpeedRefreshInterval { get; init; } = TimeSpan.FromHours(12);
+
     public string? SourceName { get; init; }
 
     public void Validate()
@@ -73,6 +79,11 @@ public sealed record ServerCheckOptions
         if (SpeedSampleBytes <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(SpeedSampleBytes));
+        }
+
+        if (SpeedRefreshInterval <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(SpeedRefreshInterval));
         }
 
         ValidateHttpUri(VerificationUrl, nameof(VerificationUrl));

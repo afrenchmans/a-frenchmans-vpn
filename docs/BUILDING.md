@@ -32,15 +32,15 @@ dotnet format VpnClient.sln --verify-no-changes
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
     -File .\installer\Build-Installer.ps1 `
     -Architecture win-x64 `
-    -Version 1.0.11 `
+    -Version 1.0.12 `
     -OutputDirectory artifacts\installer
 ```
 
 Результат:
 
 ```text
-artifacts\installer\FrenchmansVpn-1.0.11-win-x64.msi
-artifacts\installer\FrenchmansVpn-1.0.11-win-x64.msi.sha256
+artifacts\installer\FrenchmansVpn-1.0.12-win-x64.msi
+artifacts\installer\FrenchmansVpn-1.0.12-win-x64.msi.sha256
 ```
 
 Для ARM64:
@@ -49,7 +49,7 @@ artifacts\installer\FrenchmansVpn-1.0.11-win-x64.msi.sha256
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
     -File .\installer\Build-Installer.ps1 `
     -Architecture win-arm64 `
-    -Version 1.0.11 `
+    -Version 1.0.12 `
     -OutputDirectory artifacts\installer
 ```
 
@@ -58,7 +58,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 | Параметр | Назначение |
 |---|---|
 | `-Architecture win-x64 \| win-arm64` | Целевая архитектура (по умолчанию `win-x64`) |
-| `-Version` | Версия продукта и MSI (по умолчанию `1.0.11`) |
+| `-Version` | Версия продукта и MSI (по умолчанию `1.0.12`) |
 | `-OutputDirectory` | Каталог артефактов (по умолчанию `artifacts\installer`) |
 | `-DotnetPath` | Путь к `dotnet.exe`, если его нет в `PATH` |
 | `-SelfContained` | Публикация с .NET Runtime внутри (по умолчанию `true`); `-SelfContained:$false` — framework-dependent |
@@ -85,7 +85,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
     -File .\installer\Build-Installer.ps1 `
     -Architecture win-x64 `
-    -Version 1.0.11 `
+    -Version 1.0.12 `
     -CertificateThumbprint '<SHA1_CERT_THUMBPRINT_40_HEX>' `
     -SigntoolPath '<path-to-signtool.exe>' `
     -TimestampUrl 'http://timestamp.digicert.com'

@@ -270,6 +270,75 @@ public sealed class ServerCheckerTests
     }
 
     [Fact]
+    public async Task WireGuardServerSucceedsWithoutTcpHandshake()
+    {
+        var tcp = new FakeTcpChecker { Result = new TcpCheckResult { Connected = false, FailureKind = CheckFailureKind.TcpConnect } };
+        var proxy = new FakeProxyChecker
+        {
+            Result = Probe(80),
+        };
+        var checker = new ServerChecker(tcp, proxy, new ServerCheckOptions { CheckSpeed = false, StabilityProbes = 1 });
+        var server = CreateServer("wg") with { Protocol = ServerProtocol.WireGuard, Port = 51820 };
+
+        var result = await checker.CheckAsync(server);
+
+        Assert.True(result.Success);
+        Assert.False(result.TcpConnected);
+        Assert.True(result.ProxyHttp204Connected);
+        Assert.Equal(CheckFailureKind.None, result.FailureKind);
+        Assert.Null(result.ErrorSanitized);
+        Assert.Equal(0, tcp.Calls);
+    }
+
+    [Fact]
+    public async Task TcpFailureIsDiagnosticWhenProxyVerificationSucceeds()
+    {
+        var tcp = new FakeTcpChecker { Result = new TcpCheckResult { Connected = false, FailureKind = CheckFailureKind.TcpConnect } };
+        var proxy = new FakeProxyChecker { Result = Probe(90) };
+        var checker = new ServerChecker(tcp, proxy, new ServerCheckOptions { CheckSpeed = false, StabilityProbes = 1 });
+
+        var result = await checker.CheckAsync(CreateServer("a"));
+
+        Assert.True(result.Success);
+        Assert.False(result.TcpConnected);
+        Assert.True(result.ProxyHttp204Connected);
+        Assert.Equal(CheckFailureKind.None, result.FailureKind);
+        Assert.Equal(1, tcp.Calls);
+    }
+
+    [Fact]
+    public async Task SpeedIsMeasuredEvenWhenTcpDiagnosticFails()
+    {
+        var tcp = new FakeTcpChecker { Result = new TcpCheckResult { Connected = false, FailureKind = CheckFailureKind.TcpConnect } };
+        var proxy = new FakeProxyChecker
+        {
+            Result = Probe(80),
+            DownloadResult = new SpeedCheckResult { Success = true, SpeedKbps = 20_000 },
+        };
+        var checker = new ServerChecker(tcp, proxy, new ServerCheckOptions
+        {
+            CheckSpeed = true,
+            StabilityProbes = 1,
+            DownloadSpeedUrl = new Uri("https://example.com/download"),
+        });
+
+        var result = await checker.CheckAsync(CreateServer("a"));
+
+        Assert.True(result.Success);
+        Assert.False(result.TcpConnected);
+        Assert.Equal(20_000, result.DownloadKbps);
+        Assert.Equal(1, proxy.DownloadCalls);
+    }
+
+    [Fact]
+    public void CheckOptionsRejectNonPositiveSpeedRefreshInterval()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new ServerCheckOptions { SpeedRefreshInterval = TimeSpan.Zero }.Validate());
+        new ServerCheckOptions().Validate();
+    }
+
+    [Fact]
     public async Task TcpFailureIsReportedAndVerificationFailureCannotCreateSuccess()
     {
         var tcp = new FakeTcpChecker { Result = new TcpCheckResult { Connected = false, FailureKind = CheckFailureKind.Dns } };
@@ -356,12 +425,15 @@ public sealed class ServerCheckerTests
 
         public bool Throw { get; set; }
 
+        public int Calls { get; private set; }
+
         public int MaxActive => Volatile.Read(ref _maxActive);
 
         public TaskCompletionSource ConcurrencyObserved { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public async Task<TcpCheckResult> CheckAsync(string host, int port, TimeSpan timeout, CancellationToken cancellationToken = default)
         {
+            Calls++;
             var active = Interlocked.Increment(ref _active);
             var observed = Volatile.Read(ref _maxActive);
             while (active > observed)

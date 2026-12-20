@@ -175,8 +175,21 @@ try
             fallback: "https://speed.cloudflare.com/__up"),
         SpeedSampleBytes = ReadInt(configuration["Vpn:Checks:SpeedSampleBytes"], fallback: 512 * 1024, minimum: 1024, maximum: 16 * 1024 * 1024),
         SpeedTimeout = TimeSpan.FromSeconds(ReadInt(configuration["Vpn:Checks:SpeedTimeoutSeconds"], fallback: 15, minimum: 1)),
+        SpeedRefreshInterval = TimeSpan.FromHours(ReadInt(configuration["Vpn:Checks:SpeedRefreshHours"], fallback: 12, minimum: 1, maximum: 168)),
     };
     checkOptions.Validate();
+
+    var serverMaintenanceOptions = new ServerMaintenanceOptions
+    {
+        Enabled = ReadBoolean(configuration["Vpn:Maintenance:Enabled"], fallback: true),
+        StartupDelay = TimeSpan.FromMinutes(ReadInt(configuration["Vpn:Maintenance:StartupDelayMinutes"], fallback: 5, minimum: 0)),
+        Interval = TimeSpan.FromHours(ReadInt(configuration["Vpn:Maintenance:IntervalHours"], fallback: 24, minimum: 1)),
+        CheckHistoryRetention = TimeSpan.FromDays(ReadInt(configuration["Vpn:Maintenance:CheckHistoryRetentionDays"], fallback: 30, minimum: 1)),
+        ServerRetention = TimeSpan.FromDays(ReadInt(configuration["Vpn:Maintenance:ServerRetentionDays"], fallback: 14, minimum: 1)),
+        KeepFavorites = ReadBoolean(configuration["Vpn:Maintenance:KeepFavorites"], fallback: true),
+        KeepManual = ReadBoolean(configuration["Vpn:Maintenance:KeepManual"], fallback: true),
+    };
+    serverMaintenanceOptions.Validate();
 
     builder.ConfigureServices(services =>
     {
@@ -196,19 +209,23 @@ try
         services.AddHttpClient<SourceSyncService>();
 
         // Connect Best uses real per-server temporary sing-box probes instead of testing one shared proxy.
+        // The interactive checker is L2: reachability probes plus throttled speed samples.
         services.RemoveAll<IServerChecker>();
         services.AddSingleton(singBoxOptions);
-        services.AddSingleton<IServerChecker, SingBoxServerChecker>();
+        services.AddSingleton<IServerChecker>(serviceProvider => new SingBoxServerChecker(
+            serviceProvider.GetRequiredService<SingBoxOptions>(),
+            checkOptions,
+            serviceProvider.GetRequiredService<ITcpHandshakeChecker>(),
+            serviceProvider.GetRequiredService<IProxyHttpChecker>(),
+            serviceProvider.GetRequiredService<VpnClient.Core.Persistence.IServerCheckRepository>()));
         services.AddSingleton<ServerCheckGate>();
         services.AddSingleton(serverAutoCheckOptions);
+        services.AddSingleton(serverMaintenanceOptions);
+        services.AddSingleton<ServerMaintenanceService>();
         services.AddSingleton<ServerAutoCheckService>(serviceProvider => new ServerAutoCheckService(
             serviceProvider.GetRequiredService<VpnClient.Core.Persistence.IServerRepository>(),
             serviceProvider.GetRequiredService<VpnClient.Core.Persistence.IServerCheckRepository>(),
-            new SingBoxServerChecker(
-                serviceProvider.GetRequiredService<SingBoxOptions>(),
-                checkOptions with { MaxConcurrency = 4 },
-                serviceProvider.GetRequiredService<ITcpHandshakeChecker>(),
-                serviceProvider.GetRequiredService<IProxyHttpChecker>()),
+            CreateReachabilityChecker(serviceProvider, checkOptions),
             serviceProvider.GetRequiredService<ServerCheckGate>(),
             serverAutoCheckOptions));
 
@@ -233,12 +250,14 @@ try
             verificationTimeout: TimeSpan.FromSeconds(15),
             killSwitch: serviceProvider.GetRequiredService<IKillSwitchManager>(),
             runtimeHealthOptions: runtimeHealthOptions,
-            serverCheckGate: serviceProvider.GetRequiredService<ServerCheckGate>()));
+            serverCheckGate: serviceProvider.GetRequiredService<ServerCheckGate>(),
+            bulkServerChecker: CreateReachabilityChecker(serviceProvider, checkOptions)));
         services.AddSingleton(new PipeSecurityOptions { AllowedUserSids = allowedUserSids });
         services.AddHostedService<IpcServer>();
         services.AddHostedService<EventPipeServer>();
         services.AddHostedService<SourceSyncScheduler>();
         services.AddHostedService<ServerAutoCheckScheduler>();
+        services.AddHostedService<ServerMaintenanceScheduler>();
         services.AddHostedService<ConnectionHealthMonitor>();
     });
 
@@ -273,6 +292,23 @@ catch (Exception ex)
 finally
 {
     await Log.CloseAndFlushAsync().ConfigureAwait(false);
+}
+
+static SingBoxServerChecker CreateReachabilityChecker(IServiceProvider serviceProvider, ServerCheckOptions checkOptions)
+{
+    // Background and bulk L1 checks only refresh reachability: one HTTP 204 probe,
+    // no speed. Speed samples are expensive (512 KB per server) and belong to interactive L2.
+    return new SingBoxServerChecker(
+        serviceProvider.GetRequiredService<SingBoxOptions>(),
+        checkOptions with
+        {
+            MaxConcurrency = 4,
+            StabilityProbes = 1,
+            CheckSpeed = false,
+            CheckUpload = false,
+        },
+        serviceProvider.GetRequiredService<ITcpHandshakeChecker>(),
+        serviceProvider.GetRequiredService<IProxyHttpChecker>());
 }
 
 static string[] ReadAllowedUserSids(IConfiguration configuration)

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using VpnClient.Core.Checking;
 using VpnClient.Core.Models;
+using VpnClient.Core.Persistence;
 using VpnClient.Core.SingBox;
 using VpnClient.Service.CoreProcess;
 
@@ -11,13 +12,25 @@ public sealed class SingBoxServerChecker(
     SingBoxOptions coreOptions,
     ServerCheckOptions checkOptions,
     ITcpHandshakeChecker tcpChecker,
-    IProxyHttpChecker proxyChecker) : IServerChecker
+    IProxyHttpChecker proxyChecker,
+    IServerCheckRepository? checkRepository = null) : IServerChecker
 {
+    private const int SpeedHistoryLookback = 200;
+
     public async Task<CheckResult> CheckAsync(ServerConfig server, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(server);
         var checkedAt = DateTimeOffset.UtcNow;
-        var tcp = await tcpChecker.CheckAsync(server.Host, server.Port, checkOptions.ConnectTimeout, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<CheckResult>? recentHistory = null;
+        if (checkOptions.CheckSpeed || checkOptions.CheckUpload)
+        {
+            recentHistory = await TryGetRecentHistoryAsync(server.Id, cancellationToken).ConfigureAwait(false);
+        }
+
+        var tcpChecked = ServerTransport.UsesTcpHandshake(server.Protocol);
+        var tcp = tcpChecked
+            ? await tcpChecker.CheckAsync(server.Host, server.Port, checkOptions.ConnectTimeout, cancellationToken).ConfigureAwait(false)
+            : new TcpCheckResult { Connected = false };
         var tcpConnected = tcp.Connected;
 
         var localPort = GetFreeLoopbackPort();
@@ -27,8 +40,8 @@ public sealed class SingBoxServerChecker(
 
         ProxyHttpCheckResult? proxy = null;
         ServerProbeQualitySummary? quality = null;
-        CheckFailureKind failureKind = tcpConnected ? CheckFailureKind.None : tcp.FailureKind;
-        string? error = tcp.ErrorSanitized;
+        var failureKind = CheckFailureKind.None;
+        string? error = tcpChecked ? tcp.ErrorSanitized : null;
         double? downloadKbps = null;
         double? uploadKbps = null;
 
@@ -72,16 +85,31 @@ public sealed class SingBoxServerChecker(
                 failureKind = quality.FailureKind;
                 error = quality.ErrorSanitized;
             }
-            else if (tcpConnected)
+            else
             {
+                var measuredAt = DateTimeOffset.UtcNow;
                 if (checkOptions.CheckSpeed && checkOptions.DownloadSpeedUrl is not null)
                 {
-                    downloadKbps = await TryCheckDownloadSpeedAsync(localProxy, cancellationToken).ConfigureAwait(false);
+                    var cachedDownload = recentHistory is null
+                        ? null
+                        : ServerSpeedCheckPolicy.GetFreshDownloadKbps(
+                            recentHistory,
+                            measuredAt,
+                            checkOptions.SpeedRefreshInterval);
+                    downloadKbps = cachedDownload
+                        ?? await TryCheckDownloadSpeedAsync(localProxy, cancellationToken).ConfigureAwait(false);
                 }
 
                 if (checkOptions.CheckUpload && checkOptions.UploadSpeedUrl is not null)
                 {
-                    uploadKbps = await TryCheckUploadSpeedAsync(localProxy, cancellationToken).ConfigureAwait(false);
+                    var cachedUpload = recentHistory is null
+                        ? null
+                        : ServerSpeedCheckPolicy.GetFreshUploadKbps(
+                            recentHistory,
+                            measuredAt,
+                            checkOptions.SpeedRefreshInterval);
+                    uploadKbps = cachedUpload
+                        ?? await TryCheckUploadSpeedAsync(localProxy, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -126,16 +154,19 @@ public sealed class SingBoxServerChecker(
         }
 
         var proxyConnected = quality?.Passed == true;
-        var success = tcpConnected && proxyConnected;
+        // The proxied HTTP 204 probe is the authoritative data-path check. The direct TCP
+        // handshake is diagnostic only; WireGuard is UDP and local TCP filtering can differ
+        // from the core's own connection.
+        var success = proxyConnected;
         if (success)
         {
             failureKind = CheckFailureKind.None;
             error = null;
         }
-        else if (proxyConnected && !tcpConnected)
+        else if (tcpChecked && !tcpConnected)
         {
             failureKind = tcp.FailureKind == CheckFailureKind.None ? CheckFailureKind.TcpConnect : tcp.FailureKind;
-            error = tcp.ErrorSanitized ?? "TCP handshake failed.";
+            error = tcp.ErrorSanitized ?? error;
         }
 
         var proxyLatencyMs = quality?.MedianLatencyMs ?? proxy?.LatencyMs;
@@ -193,6 +224,30 @@ public sealed class SingBoxServerChecker(
             }
         }).ToList();
         return await Task.WhenAll(tasks).ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyList<CheckResult>?> TryGetRecentHistoryAsync(string serverId, CancellationToken cancellationToken)
+    {
+        if (checkRepository is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return await checkRepository
+                .GetRecentResultsAsync(serverId, SpeedHistoryLookback, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // Failing to read history only disables speed reuse; the server check itself must continue.
+            return null;
+        }
     }
 
     private async Task<double?> TryCheckDownloadSpeedAsync(Uri localProxy, CancellationToken cancellationToken)

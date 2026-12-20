@@ -39,7 +39,10 @@ public sealed class ServerChecker : IServerChecker
 
         try
         {
-            var tcp = await _tcpChecker.CheckAsync(server.Host, server.Port, _options.ConnectTimeout, overallTimeout.Token).ConfigureAwait(false);
+            var tcpChecked = ServerTransport.UsesTcpHandshake(server.Protocol);
+            var tcp = tcpChecked
+                ? await _tcpChecker.CheckAsync(server.Host, server.Port, _options.ConnectTimeout, overallTimeout.Token).ConfigureAwait(false)
+                : new TcpCheckResult { Connected = false };
             var proxyUri = _options.ProxyResolver?.Invoke(server) ?? _options.ProxyUri;
             var probes = new List<ProxyHttpCheckResult>();
             for (var index = 0; index < _options.StabilityProbes; index++)
@@ -65,23 +68,28 @@ public sealed class ServerChecker : IServerChecker
             var quality = ServerProbeQuality.Summarize(probes);
             var tcpConnected = tcp.Connected;
             var proxyConnected = quality.Passed;
-            var verificationSucceeded = tcpConnected && proxyConnected;
+            // The proxied HTTP 204 probe is the authoritative data-path check. A direct TCP
+            // handshake is only diagnostic: WireGuard uses UDP, and local TCP filtering can
+            // differ from the core's own connection without meaning the server is unusable.
+            var verificationSucceeded = proxyConnected;
             double? downloadKbps = null;
             double? uploadKbps = null;
 
-            if (tcpConnected && proxyConnected && _options.CheckSpeed && _options.DownloadSpeedUrl is not null && !overallTimeout.IsCancellationRequested)
+            if (proxyConnected && _options.CheckSpeed && _options.DownloadSpeedUrl is not null && !overallTimeout.IsCancellationRequested)
             {
                 downloadKbps = await TryCheckDownloadSpeedAsync(proxyUri, overallTimeout.Token, cancellationToken).ConfigureAwait(false);
             }
 
-            if (tcpConnected && proxyConnected && _options.CheckUpload && _options.UploadSpeedUrl is not null && !overallTimeout.IsCancellationRequested)
+            if (proxyConnected && _options.CheckUpload && _options.UploadSpeedUrl is not null && !overallTimeout.IsCancellationRequested)
             {
                 uploadKbps = await TryCheckUploadSpeedAsync(proxyUri, overallTimeout.Token, cancellationToken).ConfigureAwait(false);
             }
 
             var proxyLatencyMs = quality.MedianLatencyMs ?? firstProxy.LatencyMs;
             var latencyMs = proxyLatencyMs ?? tcp.LatencyMs;
-            var failureKind = verificationSucceeded ? CheckFailureKind.None : DetermineFailure(tcp, quality, tcpConnected, proxyConnected);
+            var failureKind = verificationSucceeded
+                ? CheckFailureKind.None
+                : DetermineFailure(tcp, quality, tcpConnected, proxyConnected, tcpChecked);
             return new CheckResult
             {
                 ServerId = server.Id,
@@ -231,9 +239,10 @@ public sealed class ServerChecker : IServerChecker
         TcpCheckResult tcp,
         ServerProbeQualitySummary quality,
         bool tcpConnected,
-        bool proxyConnected)
+        bool proxyConnected,
+        bool tcpChecked)
     {
-        if (!tcpConnected)
+        if (tcpChecked && !tcpConnected)
         {
             return tcp.FailureKind == CheckFailureKind.None ? CheckFailureKind.TcpConnect : tcp.FailureKind;
         }

@@ -58,6 +58,44 @@ public sealed class ServerItemViewModelTests
         Assert.Single(item.History);
     }
 
+    [Fact]
+    public void SuccessfulReachabilityCheckKeepsPreviousQualityMetrics()
+    {
+        var t0 = new DateTimeOffset(2026, 12, 18, 10, 0, 0, TimeSpan.Zero);
+        var previous = ServerItemViewModel.FromSummary(CreateSummary(t0, success: true));
+        var checkedAt = t0.AddMinutes(30);
+
+        previous.ApplyCheck(new CheckResult
+        {
+            ServerId = "a",
+            CheckedAt = checkedAt,
+            Success = true,
+            ProxyHttp204Connected = true,
+            LatencyMs = 30,
+            ProbeCount = 1,
+            ProbeSuccessCount = 1,
+        });
+
+        Assert.Equal(30, previous.LatencyMs);
+        Assert.Equal(25_000, previous.DownloadKbps);
+        Assert.Equal(8_000, previous.UploadKbps);
+        Assert.Equal(14, previous.JitterMs);
+
+        var newerSummary = CreateSummary(checkedAt.AddMinutes(30), success: true) with
+        {
+            LatencyMs = 28,
+            DownloadKbps = null,
+            UploadKbps = null,
+            JitterMs = null,
+        };
+        var refreshed = ServerItemViewModel.FromSummary(newerSummary, previous);
+
+        Assert.Equal(28, refreshed.LatencyMs);
+        Assert.Equal(25_000, refreshed.DownloadKbps);
+        Assert.Equal(8_000, refreshed.UploadKbps);
+        Assert.Equal(14, refreshed.JitterMs);
+    }
+
     private static ServerSummary CreateSummary(DateTimeOffset checkedAt, bool success, string? error = null) => new()
     {
         Id = "a",

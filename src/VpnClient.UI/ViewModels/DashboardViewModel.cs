@@ -395,8 +395,6 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
 
     public event EventHandler<string>? LogReceived;
 
-    public event EventHandler? CrashReconnectRequested;
-
     public static string StateKey(TunnelState state) => state switch
     {
         TunnelState.Disconnected => "StateDisconnected",
@@ -646,8 +644,6 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
             ErrorCode = nameof(TunnelFailureKind.Internal);
             StatusMessage = _loc.T("OperationFailed") + " " + (IpcService.Sanitize(exception.Message) ?? string.Empty);
         }
-
-        CrashReconnectRequested?.Invoke(this, EventArgs.Empty);
     }
 
     public void ApplyStatus(ConnectionStatus status)

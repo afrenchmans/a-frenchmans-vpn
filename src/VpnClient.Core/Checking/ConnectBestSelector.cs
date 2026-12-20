@@ -33,6 +33,9 @@ public sealed record ConnectBestResult
 
     public IReadOnlyList<CheckResult> LatestChecks { get; init; } = [];
 
+    /// <summary>True when no fresh reachable server existed and the best stale candidate was returned.</summary>
+    public bool UsedStaleData { get; init; }
+
     public bool HasWorkingServer => BestServer is not null;
 }
 
@@ -100,10 +103,14 @@ public sealed class ConnectBestSelector
 
         // A server whose newest check failed must not be selected as best even if older
         // history contains successes; working servers are kept first for failover.
+        // Fresh working servers come before stale working servers, and stale data is only
+        // used as a fallback when nothing fresher is available.
         var reachable = ranked.Where(static item => item.Rating.IsReachable).ToList();
+        var freshReachable = reachable.Where(static item => !item.Rating.IsStale).ToList();
+        var staleReachable = reachable.Where(static item => item.Rating.IsStale).ToList();
         var unreachable = ranked.Where(static item => !item.Rating.IsReachable).ToList();
-        var failoverOrder = reachable.Concat(unreachable).ToList();
-        var best = reachable.FirstOrDefault()?.Server;
+        var failoverOrder = freshReachable.Concat(staleReachable).Concat(unreachable).ToList();
+        var best = freshReachable.FirstOrDefault()?.Server ?? staleReachable.FirstOrDefault()?.Server;
 
         return new ConnectBestResult
         {
@@ -111,6 +118,7 @@ public sealed class ConnectBestSelector
             Ranked = ranked,
             FailoverOrder = failoverOrder,
             LatestChecks = latestChecks,
+            UsedStaleData = best is not null && freshReachable.Count == 0,
         };
     }
 

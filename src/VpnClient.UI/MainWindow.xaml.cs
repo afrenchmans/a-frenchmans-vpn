@@ -48,7 +48,6 @@ public partial class MainWindow : Window, IDisposable
         LogsSection.DataContext = _logs;
         DataContext = _dashboard;
 
-        _dashboard.CrashReconnectRequested += (_, _) => ShowCrashReconnect();
         _dashboard.LogReceived += (_, line) => _logs.Add(line);
         _dashboard.ServersUpdated += (_, _) => { };
         _dashboard.SourceUpdated += async (_, _) =>
@@ -91,12 +90,6 @@ public partial class MainWindow : Window, IDisposable
         {
             _dashboard.ApplyException(ex);
         }
-    }
-
-    private void ShowCrashReconnect()
-    {
-        // Не закрываем приложение; состояние можно восстановить из сервиса.
-        _dashboard.SetStatusMessage(LocalizationService.Instance.T("CrashReconnect") + " " + _dashboard.StatusMessage);
     }
 
     private void OnWindowClosing(object? sender, CancelEventArgs e)

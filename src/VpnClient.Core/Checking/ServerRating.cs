@@ -40,6 +40,18 @@ public sealed record ServerRatingOptions
     /// <summary>Stability multiplier applied for each consecutive failure at the newest end of history.</summary>
     public double ConsecutiveFailureMultiplier { get; init; } = 0.5;
 
+    /// <summary>Minimum score multiplier for a server with very few samples; 1 means confidence is ignored.</summary>
+    public double ConfidenceFloor { get; init; } = 0.5;
+
+    /// <summary>Minimum score multiplier applied to old checks; 1 means freshness is ignored.</summary>
+    public double FreshnessFloor { get; init; } = 0.5;
+
+    /// <summary>Age at which freshness falls to 0.5. Older checks still count, but rank lower.</summary>
+    public TimeSpan FreshnessHalfLife { get; init; } = TimeSpan.FromHours(6);
+
+    /// <summary>Checks older than this are flagged stale and rank behind fresh reachable servers.</summary>
+    public TimeSpan MaxCheckAge { get; init; } = TimeSpan.FromMinutes(90);
+
     /// <summary>
     /// Bounds how many candidates a checked best-server lookup probes. The full candidate
     /// list is still ranked and kept for failover; only the live check pass is capped so
@@ -74,6 +86,26 @@ public sealed record ServerRatingOptions
         if (ConsecutiveFailureMultiplier is <= 0 or > 1)
         {
             throw new ArgumentOutOfRangeException(nameof(ConsecutiveFailureMultiplier));
+        }
+
+        if (ConfidenceFloor is < 0 or > 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(ConfidenceFloor));
+        }
+
+        if (FreshnessFloor is < 0 or > 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(FreshnessFloor));
+        }
+
+        if (FreshnessHalfLife <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(FreshnessHalfLife));
+        }
+
+        if (MaxCheckAge <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(MaxCheckAge));
         }
 
         if (MaxServersToCheck <= 0)
@@ -115,6 +147,12 @@ public sealed record ServerRating
     public double SuccessRate { get; init; }
 
     public double Confidence { get; init; }
+
+    /// <summary>Recency factor in [0, 1]; 1 means the newest check was just recorded.</summary>
+    public double Freshness { get; init; } = 1.0;
+
+    /// <summary>True when the newest check is older than the configured maximum age (or missing).</summary>
+    public bool IsStale { get; init; }
 
     public double? P50LatencyMs { get; init; }
 
@@ -264,8 +302,19 @@ public static class ServerRatingCalculator
         var rawScore = totalWeight > 0 ? weightedScore / totalWeight : 0;
 
         var riskPenalty = RiskPenalty(server);
+        var lastCheckedAt = recent.FirstOrDefault()?.CheckedAt;
+        var age = lastCheckedAt is null ? TimeSpan.MaxValue : DateTimeOffset.UtcNow - lastCheckedAt.Value;
+        var freshness = lastCheckedAt is null
+            ? 0
+            : Math.Pow(0.5, Math.Max(0, age.TotalHours) / settings.FreshnessHalfLife.TotalHours);
+        var isStale = lastCheckedAt is null || age > settings.MaxCheckAge;
+        var confidenceFactor = settings.ConfidenceFloor + ((1.0 - settings.ConfidenceFloor) * confidence);
+        var freshnessFactor = settings.FreshnessFloor + ((1.0 - settings.FreshnessFloor) * freshness);
         // Failed/no-check servers cannot outrank verified servers merely because components are zero.
-        var score = attempts == 0 || successes == 0 ? 0 : Clamp(rawScore - riskPenalty, 0, 100);
+        // Confidence and freshness keep one lucky or old sample from outranking consistent fresh data.
+        var score = attempts == 0 || successes == 0
+            ? 0
+            : Clamp((rawScore * confidenceFactor * freshnessFactor) - riskPenalty, 0, 100);
         var lastSuccess = recent.FirstOrDefault(static result => result.Success)?.CheckedAt;
 
         return new ServerRating
@@ -282,12 +331,14 @@ public static class ServerRatingCalculator
             ConsecutiveFailures = consecutiveFailures,
             SuccessRate = successRate,
             Confidence = confidence,
+            Freshness = freshness,
+            IsStale = isStale,
             P50LatencyMs = p50,
             P90LatencyMs = p90,
             JitterMs = jitter,
             DownloadKbps = Median(downloadSamples),
             UploadKbps = Median(uploadSamples),
-            LastCheckedAt = recent.FirstOrDefault()?.CheckedAt,
+            LastCheckedAt = lastCheckedAt,
             LastSuccessAt = lastSuccess,
             LatestCheckSucceeded = latestCheckSucceeded,
             ProbeSuccessRate = probeSuccessRate,

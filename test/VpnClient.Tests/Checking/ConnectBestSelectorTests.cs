@@ -291,6 +291,55 @@ public sealed class ConnectBestSelectorTests
     }
 
     [Fact]
+    public async Task StaleCachedSuccessIsUsedOnlyAsFallbackBehindFreshServers()
+    {
+        var directory = CreateTempDirectory();
+        try
+        {
+            var databasePath = Path.Combine(directory, "connect.db");
+            var servers = new SqliteServerRepository(databasePath, new PassthroughSecretProtector());
+            var checks = new SqliteServerCheckRepository(databasePath);
+            try
+            {
+                await servers.InitializeAsync();
+                await checks.InitializeAsync();
+                await servers.UpsertSourceAsync(new ServerSource { Id = "manual", Name = "Manual", Url = "manual://local" });
+                var stale = CreateServer("stale", ServerProtocol.VLess, "DE", false, "manual");
+                var fresh = CreateServer("fresh", ServerProtocol.VLess, "DE", false, "manual");
+                await servers.UpsertServersAsync([stale, fresh]);
+                var now = DateTimeOffset.UtcNow;
+                await checks.AddResultAsync(Success(stale.Id, now.AddHours(-3), 10, 100_000, 50_000));
+                await checks.AddResultAsync(Success(fresh.Id, now.AddHours(-3), 300, 2_000, 1_000));
+
+                var selector = new ConnectBestSelector(servers, checks, new FakeChecker { FailAll = true });
+                var staleOnly = await selector.FindBestAsync(checkServers: false);
+
+                Assert.NotNull(staleOnly.BestServer);
+                Assert.True(staleOnly.UsedStaleData);
+                Assert.Equal(stale.Id, staleOnly.BestServer!.Id);
+
+                await checks.AddResultAsync(Success(fresh.Id, now, 300, 2_000, 1_000));
+                var withFresh = await selector.FindBestAsync(checkServers: false);
+
+                Assert.NotNull(withFresh.BestServer);
+                Assert.False(withFresh.UsedStaleData);
+                Assert.Equal(fresh.Id, withFresh.BestServer!.Id);
+                Assert.Equal(fresh.Id, withFresh.FailoverOrder[0].Server.Id);
+                Assert.Equal(stale.Id, withFresh.FailoverOrder[1].Server.Id);
+            }
+            finally
+            {
+                checks.Dispose();
+                servers.Dispose();
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task EmptyAndFilteredCandidatesReturnEmptyResult()
     {
         var directory = CreateTempDirectory();

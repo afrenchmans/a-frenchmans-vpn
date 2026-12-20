@@ -63,6 +63,7 @@ public sealed class ConnectionManager : IAsyncDisposable
     private readonly IServerCheckRepository _checkRepository;
     private readonly ISplitTunnelRepository _splitTunnelRepository;
     private readonly IServerChecker _serverChecker;
+    private readonly IServerChecker _bulkServerChecker;
     private readonly ServerCheckGate _serverCheckGate;
     private readonly ConnectBestSelector _connectBest;
     private readonly SourceSyncService _sourceSync;
@@ -115,7 +116,8 @@ public sealed class ConnectionManager : IAsyncDisposable
         TimeSpan? verificationTimeout = null,
         IKillSwitchManager? killSwitch = null,
         RuntimeHealthOptions? runtimeHealthOptions = null,
-        ServerCheckGate? serverCheckGate = null)
+        ServerCheckGate? serverCheckGate = null,
+        IServerChecker? bulkServerChecker = null)
     {
         ArgumentNullException.ThrowIfNull(serverRepository);
         ArgumentNullException.ThrowIfNull(checkRepository);
@@ -131,6 +133,7 @@ public sealed class ConnectionManager : IAsyncDisposable
         _checkRepository = checkRepository;
         _splitTunnelRepository = splitTunnelRepository;
         _serverChecker = serverChecker;
+        _bulkServerChecker = bulkServerChecker ?? serverChecker;
         _connectBest = connectBest;
         _sourceSync = sourceSync;
         _applicationDiscovery = applicationDiscovery;
@@ -334,8 +337,10 @@ public sealed class ConnectionManager : IAsyncDisposable
                 await _serverRepository.InitializeAsync(cancellationToken).ConfigureAwait(false);
                 await _checkRepository.InitializeAsync(cancellationToken).ConfigureAwait(false);
                 var allServers = await _serverRepository.ListServersAsync(new ServerFilter { Enabled = true }, cancellationToken).ConfigureAwait(false);
+                // Bulk checks answer "which servers are reachable" and skip the expensive speed
+                // measurement; speed is reserved for Connect Best and single-server checks.
                 var allResults = await _serverCheckGate.RunAsync(
-                    token => _serverChecker.CheckManyAsync(allServers, token),
+                    token => _bulkServerChecker.CheckManyAsync(allServers, token),
                     cancellationToken).ConfigureAwait(false);
                 await _checkRepository.AddResultsAsync(allResults, cancellationToken).ConfigureAwait(false);
                 Publish(IpcEvents.ServersUpdated, _status);

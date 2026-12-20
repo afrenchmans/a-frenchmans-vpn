@@ -7,7 +7,7 @@ Set-Location C:\path\to\a-frenchmans-vpn
 
 & .\installer\Build-Installer.ps1 `
     -Architecture win-x64 `
-    -Version 1.0.11 `
+    -Version 1.0.12 `
     -OutputDirectory artifacts\installer
 ```
 
@@ -16,15 +16,15 @@ Set-Location C:\path\to\a-frenchmans-vpn
 ```powershell
 & .\installer\Build-Installer.ps1 `
     -Architecture win-arm64 `
-    -Version 1.0.11 `
+    -Version 1.0.12 `
     -OutputDirectory artifacts\installer
 ```
 
 Результат:
 
 ```text
-artifacts\installer\FrenchmansVpn-1.0.11-win-x64.msi
-artifacts\installer\FrenchmansVpn-1.0.11-win-x64.msi.sha256
+artifacts\installer\FrenchmansVpn-1.0.12-win-x64.msi
+artifacts\installer\FrenchmansVpn-1.0.12-win-x64.msi.sha256
 ```
 
 ## Требования
@@ -93,7 +93,7 @@ Get-ChildItem Cert:\LocalMachine\My |
 ```powershell
 & .\installer\Build-Installer.ps1 `
     -Architecture win-x64 `
-    -Version 1.0.11 `
+    -Version 1.0.12 `
     -CertificateThumbprint '<SHA1_CERT_THUMBPRINT_40_HEX>' `
     -SigntoolPath '<path-to-signtool.exe>' `
     -TimestampUrl 'http://timestamp.digicert.com'
@@ -109,8 +109,8 @@ Get-ChildItem Cert:\LocalMachine\My |
 ## Install / uninstall
 
 ```powershell
-msiexec.exe /i .\FrenchmansVpn-1.0.11-win-x64.msi
-msiexec.exe /x .\FrenchmansVpn-1.0.11-win-x64.msi
+msiexec.exe /i .\FrenchmansVpn-1.0.12-win-x64.msi
+msiexec.exe /x .\FrenchmansVpn-1.0.12-win-x64.msi
 ```
 
 Uninstall schedule `VpnClient.Service.exe uninstall-cleanup`, который:

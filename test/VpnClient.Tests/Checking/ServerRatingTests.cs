@@ -75,6 +75,69 @@ public sealed class ServerRatingTests
     }
 
     [Fact]
+    public void SingleLuckyCheckRanksBelowConsistentHistory()
+    {
+        var lucky = CreateServer("lucky");
+        var stable = CreateServer("stable");
+        var now = DateTimeOffset.UtcNow;
+        var luckyRating = ServerRatingCalculator.Calculate(
+            lucky,
+            [Success("lucky", now, 10, 100_000, 50_000)]);
+        var stableHistory = Enumerable.Range(0, 5)
+            .Select(index => Success("stable", now.AddMinutes(-index), 200, 5_000, 2_500))
+            .ToList();
+        var stableRating = ServerRatingCalculator.Calculate(stable, stableHistory);
+
+        Assert.Equal(1, luckyRating.SampleCount);
+        Assert.True(luckyRating.Confidence < stableRating.Confidence);
+        Assert.True(stableRating.Score > luckyRating.Score);
+    }
+
+    [Fact]
+    public void StaleSuccessIsFlaggedAndDemotedAgainstFreshEquivalent()
+    {
+        var fresh = CreateServer("fresh");
+        var stale = CreateServer("stale");
+        var now = DateTimeOffset.UtcNow;
+        var freshHistory = Enumerable.Range(0, 5)
+            .Select(index => Success("fresh", now.AddMinutes(-index), 100, 10_000, 5_000))
+            .ToList();
+        var staleHistory = Enumerable.Range(0, 5)
+            .Select(index => Success("stale", now.AddHours(-3).AddMinutes(-index), 100, 10_000, 5_000))
+            .ToList();
+
+        var freshRating = ServerRatingCalculator.Calculate(fresh, freshHistory);
+        var staleRating = ServerRatingCalculator.Calculate(stale, staleHistory);
+
+        Assert.False(freshRating.IsStale);
+        Assert.True(staleRating.IsStale);
+        Assert.True(staleRating.Freshness < freshRating.Freshness);
+        Assert.True(freshRating.Score > staleRating.Score);
+    }
+
+    [Fact]
+    public void FreshnessFallsToHalfAtHalfLife()
+    {
+        var server = CreateServer("a");
+        var now = DateTimeOffset.UtcNow;
+        var freshHistory = Enumerable.Range(0, 5)
+            .Select(index => Success("a", now.AddMinutes(-index), 100, 10_000, 5_000))
+            .ToList();
+        var halfLifeHistory = Enumerable.Range(0, 5)
+            .Select(index => Success("a", now.AddHours(-6).AddMinutes(-index), 100, 10_000, 5_000))
+            .ToList();
+        var options = new ServerRatingOptions { MaxCheckAge = TimeSpan.FromHours(24) };
+
+        var freshRating = ServerRatingCalculator.Calculate(server, freshHistory, options);
+        var halfLifeRating = ServerRatingCalculator.Calculate(server, halfLifeHistory, options);
+
+        Assert.True(freshRating.Freshness > 0.99);
+        Assert.InRange(halfLifeRating.Freshness, 0.47, 0.53);
+        Assert.False(halfLifeRating.IsStale);
+        Assert.True(freshRating.Score > halfLifeRating.Score);
+    }
+
+    [Fact]
     public void RatingValidationRejectsInvalidWeightsAndRanges()
     {
         var server = CreateServer("a");
@@ -88,6 +151,12 @@ public sealed class ServerRatingTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new ServerRatingOptions { JitterToleranceMs = 0 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ServerRatingOptions { ConsecutiveFailureMultiplier = 0 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new ServerRatingOptions { ConsecutiveFailureMultiplier = 1.1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerRatingOptions { ConfidenceFloor = -0.1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerRatingOptions { ConfidenceFloor = 1.1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerRatingOptions { FreshnessFloor = -0.1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerRatingOptions { FreshnessFloor = 1.1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerRatingOptions { FreshnessHalfLife = TimeSpan.Zero }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerRatingOptions { MaxCheckAge = TimeSpan.Zero }.Validate());
     }
 
     [Fact]

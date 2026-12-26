@@ -108,6 +108,7 @@ public partial class App : System.Windows.Application, IAsyncDisposable
         services.AddSingleton<IpcService>();
         services.AddSingleton<QrCodeService>();
         services.AddSingleton<AppIconService>();
+        services.AddSingleton<IUpdateChecker, UpdateChecker>();
 
         services.AddSingleton<ServersViewModel>();
         services.AddSingleton<ProgramsViewModel>();

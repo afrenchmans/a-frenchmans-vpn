@@ -84,16 +84,32 @@ public sealed class ConnectBestSelector
             var serversToCheck = OrderForLiveCheck(candidates)
                 .Take(_ratingOptions.MaxServersToCheck)
                 .ToList();
-            var results = await _checker.CheckManyAsync(serversToCheck, cancellationToken).ConfigureAwait(false);
-            await _checkRepository.AddResultsAsync(results, cancellationToken).ConfigureAwait(false);
-            latestChecks = results;
+            using var liveCheckCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            liveCheckCts.CancelAfter(_ratingOptions.LiveCheckBudget);
+            try
+            {
+                var results = await _checker.CheckManyAsync(serversToCheck, liveCheckCts.Token).ConfigureAwait(false);
+                await _checkRepository.AddResultsAsync(results, cancellationToken).ConfigureAwait(false);
+                latestChecks = results;
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Probe budget elapsed: rank with the cached history we already have instead of
+                // keeping the connect request open behind slow public servers.
+                latestChecks = [];
+            }
         }
 
+        var serverIds = candidates.Select(static server => server.Id).ToArray();
+        var histories = await _checkRepository.GetRecentResultsForServersAsync(
+            serverIds,
+            _ratingOptions.HistoryWindow,
+            cancellationToken).ConfigureAwait(false);
         var ratings = new Dictionary<string, ServerRating>(StringComparer.OrdinalIgnoreCase);
         foreach (var server in candidates)
         {
-            var history = await _checkRepository.GetRecentResultsAsync(server.Id, _ratingOptions.HistoryWindow, cancellationToken).ConfigureAwait(false);
-            ratings[server.Id] = ServerRatingCalculator.Calculate(server, history, _ratingOptions);
+            histories.TryGetValue(server.Id, out var history);
+            ratings[server.Id] = ServerRatingCalculator.Calculate(server, history ?? Array.Empty<CheckResult>(), _ratingOptions);
         }
 
         var rankedServers = ServerRatingCalculator.OrderByScore(candidates, ratings);

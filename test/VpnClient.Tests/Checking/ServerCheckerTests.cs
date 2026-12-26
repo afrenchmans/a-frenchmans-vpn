@@ -177,8 +177,44 @@ public sealed class ServerCheckerTests
         Assert.Equal(1, result.ProbeSuccessCount);
         Assert.Equal(CheckFailureKind.Timeout, result.FailureKind);
         Assert.Contains("probe timed out", result.ErrorSanitized, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(result.LatencyMs);
+        Assert.Null(result.JitterMs);
+        Assert.Equal(100, result.ProxyLatencyMs);
         Assert.Equal(0, proxy.DownloadCalls);
         Assert.Null(result.DownloadKbps);
+    }
+
+    [Fact]
+    public async Task FailedRealVerificationNeverExposesTcpOrProxyLatencyAsPing()
+    {
+        var tcp = new FakeTcpChecker { Result = new TcpCheckResult { Connected = true, LatencyMs = 25 } };
+        var proxy = new FakeProxyChecker
+        {
+            Result = new ProxyHttpCheckResult
+            {
+                IsHttp204 = false,
+                LatencyMs = 120,
+                ConnectMs = 15,
+                FirstByteMs = 110,
+                HttpStatus = 200,
+                FailureKind = CheckFailureKind.UnexpectedStatus,
+                ErrorSanitized = "unexpected status 200",
+            },
+        };
+        var checker = new ServerChecker(tcp, proxy, new ServerCheckOptions { CheckSpeed = false, StabilityProbes = 1 });
+
+        var result = await checker.CheckAsync(CreateServer("a"));
+
+        Assert.False(result.Success);
+        Assert.True(result.TcpConnected);
+        Assert.False(result.ProxyHttp204Connected);
+        Assert.Null(result.LatencyMs);
+        Assert.Null(result.ConnectMs);
+        Assert.Null(result.FirstByteMs);
+        Assert.Null(result.JitterMs);
+        Assert.Equal(25, result.TcpLatencyMs);
+        Assert.Equal(120, result.ProxyLatencyMs);
+        Assert.Equal(CheckFailureKind.UnexpectedStatus, result.FailureKind);
     }
 
     [Fact]

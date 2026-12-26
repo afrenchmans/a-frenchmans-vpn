@@ -349,7 +349,6 @@ public sealed class TrayService : IDisposable
                 serverItem.Click += (_, _) =>
                 {
                     _dashboard.SelectedServerId = serverId;
-                    _servers.SelectedServer = server;
                 };
                 serverMenu.Items.Add(serverItem);
             }

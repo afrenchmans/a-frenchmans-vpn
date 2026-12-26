@@ -109,11 +109,39 @@ public sealed class SingBoxConfigRendererTests
 
         var dns = root.GetProperty("dns");
         Assert.Equal("remote-dns", dns.GetProperty("final").GetString());
+        Assert.Equal("3s", dns.GetProperty("timeout").GetString());
         Assert.Equal("ipv4_only", dns.GetProperty("strategy").GetString());
-        var remote = dns.GetProperty("servers").EnumerateArray().Single(static server => server.GetProperty("tag").GetString() == "remote-dns");
+        var dnsServers = dns.GetProperty("servers").EnumerateArray().ToList();
+        Assert.Equal(
+            ["local-dns", "remote-dns", "remote-dns-2", "remote-dns-3"],
+            dnsServers.Select(static server => server.GetProperty("tag").GetString()).ToArray());
+        var remote = dnsServers.Single(static server => server.GetProperty("tag").GetString() == "remote-dns");
         Assert.Equal("https", remote.GetProperty("type").GetString());
         Assert.Equal("proxy", remote.GetProperty("detour").GetString());
         Assert.Equal("/dns-query", remote.GetProperty("path").GetString());
+        Assert.Equal("cloudflare-dns.com", remote.GetProperty("tls").GetProperty("server_name").GetString());
+
+        var dnsRules = dns.GetProperty("rules").EnumerateArray().ToList();
+        var evaluatedTags = dnsRules
+            .Where(static rule => rule.GetProperty("action").GetString() == "evaluate")
+            .Select(static rule => (server: rule.GetProperty("server").GetString(), tag: rule.GetProperty("tag").GetString()))
+            .ToList();
+        Assert.Equal(["remote-dns", "remote-dns-2", "remote-dns-3"], evaluatedTags.Select(static item => item.server).ToArray());
+        Assert.Equal(["remote-dns", "remote-dns-2", "remote-dns-3"], evaluatedTags.Select(static item => item.tag).ToArray());
+        Assert.DoesNotContain(dnsRules, static rule => rule.TryGetProperty("speculative", out _));
+        var respondRules = dnsRules
+            .Where(static rule => rule.GetProperty("action").GetString() == "respond")
+            .ToList();
+        Assert.Equal(6, respondRules.Count);
+        foreach (var tag in new[] { "remote-dns", "remote-dns-2", "remote-dns-3" })
+        {
+            Assert.Contains(respondRules, rule => rule.GetProperty("match_response").GetString() == tag
+                && rule.GetProperty("response_rcode").GetString() == "NOERROR"
+                && rule.GetProperty("race").GetBoolean());
+            Assert.Contains(respondRules, rule => rule.GetProperty("match_response").GetString() == tag
+                && rule.GetProperty("response_rcode").GetString() == "NXDOMAIN"
+                && rule.GetProperty("race").GetBoolean());
+        }
     }
 
     [Fact]
@@ -148,6 +176,95 @@ public sealed class SingBoxConfigRendererTests
         Assert.Equal("mixed", inbound.GetProperty("type").GetString());
         Assert.Equal("127.0.0.1", inbound.GetProperty("listen").GetString());
         Assert.Equal(2080, inbound.GetProperty("listen_port").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("xhttp")]
+    [InlineData("splithttp")]
+    public void RejectsXhttpTransportsExplicitly(string network)
+    {
+        var server = Server(ServerProtocol.VMess, new()
+        {
+            ["uuid"] = "11111111-1111-4111-8111-111111111111",
+            ["network"] = network,
+        });
+
+        var error = Assert.Throws<NotSupportedException>(() => SingBoxConfigRenderer.Render(server));
+        Assert.Contains(network, error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void RawNetworkMapsToTcpWithoutTransport()
+    {
+        var server = Server(ServerProtocol.VMess, new()
+        {
+            ["uuid"] = "11111111-1111-4111-8111-111111111111",
+            ["network"] = "raw",
+            ["tls"] = "tls",
+        });
+
+        using var document = JsonDocument.Parse(SingBoxConfigRenderer.Render(server));
+        var proxy = document.RootElement.GetProperty("outbounds").EnumerateArray().Single(static outbound => outbound.GetProperty("tag").GetString() == "proxy");
+        Assert.False(proxy.TryGetProperty("transport", out _));
+        Assert.False(proxy.TryGetProperty("network", out _));
+    }
+
+    [Fact]
+    public void UdpNetworkIsPreservedForVmess()
+    {
+        var server = Server(ServerProtocol.VMess, new()
+        {
+            ["uuid"] = "11111111-1111-4111-8111-111111111111",
+            ["network"] = "udp",
+        });
+
+        using var document = JsonDocument.Parse(SingBoxConfigRenderer.Render(server));
+        var proxy = document.RootElement.GetProperty("outbounds").EnumerateArray().Single(static outbound => outbound.GetProperty("tag").GetString() == "proxy");
+        Assert.Equal("udp", proxy.GetProperty("network").GetString());
+        Assert.False(proxy.TryGetProperty("transport", out _));
+    }
+
+    [Theory]
+    [InlineData("unsafe", "chrome")]
+    [InlineData("golang", "chrome")]
+    [InlineData("Chrome", "chrome")]
+    [InlineData("Randomized", "randomized")]
+    [InlineData("QQ", "qq")]
+    [InlineData("360", "360")]
+    public void FingerprintIsNormalizedOrFallsBackToChrome(string fingerprint, string expected)
+    {
+        var server = Server(ServerProtocol.VLess, new()
+        {
+            ["uuid"] = "11111111-1111-4111-8111-111111111111",
+            ["encryption"] = "none",
+            ["security"] = "tls",
+            ["fingerprint"] = fingerprint,
+        });
+
+        using var document = JsonDocument.Parse(SingBoxConfigRenderer.Render(server));
+        var proxy = document.RootElement.GetProperty("outbounds").EnumerateArray().Single(static outbound => outbound.GetProperty("tag").GetString() == "proxy");
+        var utls = proxy.GetProperty("tls").GetProperty("utls");
+        Assert.True(utls.GetProperty("enabled").GetBoolean());
+        Assert.Equal(expected, utls.GetProperty("fingerprint").GetString());
+    }
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("disabled")]
+    [InlineData("off")]
+    public void DisabledFingerprintOmitsUtls(string fingerprint)
+    {
+        var server = Server(ServerProtocol.VLess, new()
+        {
+            ["uuid"] = "11111111-1111-4111-8111-111111111111",
+            ["encryption"] = "none",
+            ["security"] = "tls",
+            ["fingerprint"] = fingerprint,
+        });
+
+        using var document = JsonDocument.Parse(SingBoxConfigRenderer.Render(server));
+        var proxy = document.RootElement.GetProperty("outbounds").EnumerateArray().Single(static outbound => outbound.GetProperty("tag").GetString() == "proxy");
+        Assert.False(proxy.GetProperty("tls").TryGetProperty("utls", out _));
     }
 
     [Fact]

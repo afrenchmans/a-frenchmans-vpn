@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -12,6 +14,7 @@ using System.Security.Principal;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
+using Microsoft.Extensions.Logging;
 using VpnClient.Contracts;
 using VpnClient.Core.Checking;
 using VpnClient.Core.Models;
@@ -30,9 +33,18 @@ using IpcContracts = VpnClient.Contracts.Ipc;
 namespace VpnClient.Service.Connection;
 
 [SupportedOSPlatform("windows")]
-public sealed class ConnectionManager : IAsyncDisposable
+public sealed partial class ConnectionManager : IAsyncDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
+    private const int FallbackProbeChunkSize = 4;
+    private const int FallbackProbePoolSize = 16;
+    private const int MaxFallbackConnectAttempts = 4;
+    private const int CheckAllBatchSize = 4;
+    private const int CheckAllPersistBatchSize = 32;
+    private const int MaxConnectBestAttempts = 4;
+    private static readonly TimeSpan ConnectBestTotalBudget = TimeSpan.FromSeconds(150);
+    private static readonly TimeSpan FallbackProbeBudget = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan FallbackTotalBudget = TimeSpan.FromSeconds(95);
     private static readonly HttpClient TrafficHttpClient = new(new SocketsHttpHandler
     {
         PooledConnectionLifetime = TimeSpan.FromMinutes(2),
@@ -77,6 +89,8 @@ public sealed class ConnectionManager : IAsyncDisposable
     private readonly TimeSpan _verificationTimeout;
     private readonly RuntimeHealthOptions _runtimeHealthOptions;
     private readonly RuntimeHealthTracker _healthTracker = new();
+    private readonly ConcurrentQueue<string> _recentConnectionLogs = new();
+    private readonly ILogger<ConnectionManager>? _logger;
 
     private ConnectionStatus _status = new();
     private VpnConnectionMode _defaultMode = VpnConnectionMode.Tunnel;
@@ -117,7 +131,8 @@ public sealed class ConnectionManager : IAsyncDisposable
         IKillSwitchManager? killSwitch = null,
         RuntimeHealthOptions? runtimeHealthOptions = null,
         ServerCheckGate? serverCheckGate = null,
-        IServerChecker? bulkServerChecker = null)
+        IServerChecker? bulkServerChecker = null,
+        ILogger<ConnectionManager>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(serverRepository);
         ArgumentNullException.ThrowIfNull(checkRepository);
@@ -150,6 +165,7 @@ public sealed class ConnectionManager : IAsyncDisposable
         _runtimeHealthOptions.Validate();
         _runtimeHealthEnabled = _runtimeHealthOptions.Enabled;
         _serverCheckGate = serverCheckGate ?? new ServerCheckGate();
+        _logger = logger;
     }
 
     private CancellationTokenSource RegisterCancelableOperation(CancellationToken cancellationToken)
@@ -232,7 +248,7 @@ public sealed class ConnectionManager : IAsyncDisposable
         catch (Exception ex)
         {
             // Never return raw exception messages: HTTP/config/core errors can contain URLs or share-link secrets.
-            PublishError(ex.GetType().Name);
+            PublishError(ex.GetType().Name, ex.Message);
             return IpcResponse.Failure(request.Id, nameof(TunnelFailureKind.Internal), "Operation failed. Check sanitized service logs. Error type: " + ex.GetType().Name);
         }
     }
@@ -325,7 +341,7 @@ public sealed class ConnectionManager : IAsyncDisposable
                     var id = ReadPayload<string>(request.Payload);
                     var server = await _serverRepository.GetServerAsync(id, cancellationToken).ConfigureAwait(false)
                         ?? throw new VpnConnectionException(nameof(TunnelFailureKind.ServerNotFound), "Server not found.");
-                    var result = await _serverCheckGate.RunAsync(
+                    var result = await _serverCheckGate.RunForegroundAsync(
                         token => _serverChecker.CheckAsync(server, token),
                         cancellationToken).ConfigureAwait(false);
                     await _checkRepository.AddResultAsync(result, cancellationToken).ConfigureAwait(false);
@@ -334,17 +350,57 @@ public sealed class ConnectionManager : IAsyncDisposable
                 }
 
             case IpcCommands.CheckAllServers:
-                await _serverRepository.InitializeAsync(cancellationToken).ConfigureAwait(false);
-                await _checkRepository.InitializeAsync(cancellationToken).ConfigureAwait(false);
-                var allServers = await _serverRepository.ListServersAsync(new ServerFilter { Enabled = true }, cancellationToken).ConfigureAwait(false);
-                // Bulk checks answer "which servers are reachable" and skip the expensive speed
-                // measurement; speed is reserved for Connect Best and single-server checks.
-                var allResults = await _serverCheckGate.RunAsync(
-                    token => _bulkServerChecker.CheckManyAsync(allServers, token),
-                    cancellationToken).ConfigureAwait(false);
-                await _checkRepository.AddResultsAsync(allResults, cancellationToken).ConfigureAwait(false);
-                Publish(IpcEvents.ServersUpdated, _status);
-                return ToJson(allResults);
+                {
+                    await _serverRepository.InitializeAsync(cancellationToken).ConfigureAwait(false);
+                    await _checkRepository.InitializeAsync(cancellationToken).ConfigureAwait(false);
+                    var allServers = await _serverRepository.ListServersAsync(new ServerFilter { Enabled = true }, cancellationToken).ConfigureAwait(false);
+                    // Bulk checks answer "which servers are reachable" and skip the expensive speed
+                    // measurement; speed is reserved for Connect Best and single-server checks.
+                    // The gate is taken per small batch instead of once for the entire catalogue so
+                    // a multi-hour "check all" never parks manual checks, Connect Best or failover
+                    // probes behind one holder; the priority queue lets waiting foreground work go
+                    // next. Results are persisted incrementally, so Cancel keeps finished batches.
+                    var allResults = new List<CheckResult>(allServers.Count);
+                    var pendingResults = new List<CheckResult>(CheckAllPersistBatchSize);
+                    try
+                    {
+                        foreach (var batch in allServers.Chunk(CheckAllBatchSize))
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            var batchResults = await _serverCheckGate.RunForegroundAsync(
+                                token => _bulkServerChecker.CheckManyAsync(batch, token),
+                                cancellationToken).ConfigureAwait(false);
+                            allResults.AddRange(batchResults);
+                            pendingResults.AddRange(batchResults);
+                            if (pendingResults.Count >= CheckAllPersistBatchSize)
+                            {
+                                await _checkRepository.AddResultsAsync(pendingResults, cancellationToken).ConfigureAwait(false);
+                                pendingResults.Clear();
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (pendingResults.Count > 0)
+                        {
+                            try
+                            {
+                                await _checkRepository.AddResultsAsync(pendingResults, CancellationToken.None).ConfigureAwait(false);
+                            }
+                            catch (Exception)
+                            {
+                                // Cancellation or shutdown must not be masked by a diagnostics write failure.
+                            }
+                        }
+
+                        if (allResults.Count > 0)
+                        {
+                            Publish(IpcEvents.ServersUpdated, _status);
+                        }
+                    }
+
+                    return ToJson(allResults);
+                }
 
             case IpcCommands.AddManualServer:
                 {
@@ -645,7 +701,10 @@ public sealed class ConnectionManager : IAsyncDisposable
                 return ToJson(await _applicationDiscovery.ListInstalledApplicationsAsync(installedSearch, cancellationToken).ConfigureAwait(false));
 
             case IpcCommands.GetLogs:
-                var logs = _core.GetRecentLogs(limit: 500);
+                var logs = _recentConnectionLogs.TakeLast(150)
+                    .Concat(_core.GetRecentLogs(limit: 350))
+                    .TakeLast(500)
+                    .ToList();
                 return ToJson(logs);
 
             case IpcCommands.SetConnectionMode:
@@ -714,8 +773,8 @@ public sealed class ConnectionManager : IAsyncDisposable
                 throw new VpnConnectionException(nameof(TunnelFailureKind.ServerNotFound), "Server is disabled.");
             }
 
-            // Manual selection is authoritative: runtime supervision may reconnect this server,
-            // but it must not silently switch to another one.
+            // Manual selection is authoritative while the selected server works: runtime supervision may
+            // reconnect it, and only a real connection failure may trigger a verified fallback server.
             _runtimeFailoverCandidates = [];
             try
             {
@@ -733,7 +792,7 @@ public sealed class ConnectionManager : IAsyncDisposable
             }
 
             _disconnectPendingCleanup = false;
-            await ConnectCoreAsync(server, mode, operationToken, epoch).ConfigureAwait(false);
+            await ConnectSelectedWithFallbackAsync(server, mode, epoch, operationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -744,6 +803,231 @@ public sealed class ConnectionManager : IAsyncDisposable
 
             UnregisterCancelableOperation(operationCts);
         }
+    }
+
+    /// <summary>
+    /// Tries the server selected by the user first. If it fails a real connection verification
+    /// (dead/flaky public server, broken transport, etc.), falls back to a short list of servers
+    /// whose latest real check completed HTTP 204 through the tunnel. Manual selection keeps
+    /// priority; fallback only happens after the selected server has actually failed.
+    /// </summary>
+    private async Task ConnectSelectedWithFallbackAsync(
+        ServerConfig selected,
+        VpnConnectionMode mode,
+        long epoch,
+        CancellationToken operationToken)
+    {
+        try
+        {
+            await ConnectCoreAsync(selected, mode, operationToken, epoch).ConfigureAwait(false);
+            return;
+        }
+        catch (Exception firstFailure) when (ShouldFailOver(firstFailure) && !operationToken.IsCancellationRequested)
+        {
+            if (await TryConnectViaFallbackPoolAsync(
+                    selected,
+                    firstFailure,
+                    mode,
+                    epoch,
+                    automaticRecovery: false,
+                    operationToken).ConfigureAwait(false))
+            {
+                return;
+            }
+
+            _runtimeFailoverCandidates = [];
+            var firstCode = firstFailure is VpnConnectionException failureConnectionException
+                ? failureConnectionException.Code
+                : nameof(TunnelFailureKind.Internal);
+            SetState(TunnelState.Failed, mode, selected, firstCode, SensitiveDataSanitizer.Sanitize(firstFailure.Message));
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Probes the ranked fallback pool in small live chunks and connects only to servers that
+    /// just completed HTTP 204. Returns true when a fallback connection was established.
+    /// </summary>
+    private async Task<bool> TryConnectViaFallbackPoolAsync(
+        ServerConfig failedServer,
+        Exception failure,
+        VpnConnectionMode mode,
+        long epoch,
+        bool automaticRecovery,
+        CancellationToken operationToken)
+    {
+        var candidates = await LoadFallbackCandidatesAsync(failedServer, operationToken).ConfigureAwait(false);
+        if (candidates.Count == 0)
+        {
+            return false;
+        }
+
+        var firstReason = failure is VpnConnectionException connectionException
+            ? connectionException.Code
+            : failure.GetType().Name;
+        var attempts = 0;
+        var elapsed = Stopwatch.StartNew();
+
+        // Latest checks may be hours old: right before switching, confirm the shortlist with
+        // real per-server probes in small parallel chunks and try only servers that actually
+        // completed HTTP 204. Stop probing as soon as a chunk yields a working connection,
+        // and keep the whole failover inside a bounded budget so a long tail of dead public
+        // servers cannot hang Connect.
+        for (var candidateIndex = 0;
+             candidateIndex < candidates.Count && attempts < MaxFallbackConnectAttempts && elapsed.Elapsed < FallbackTotalBudget;
+             candidateIndex += FallbackProbeChunkSize)
+        {
+            var remainingProbeBudget = FallbackProbeBudget - elapsed.Elapsed;
+            if (remainingProbeBudget <= TimeSpan.Zero)
+            {
+                break;
+            }
+
+            var chunk = candidates.Skip(candidateIndex).Take(FallbackProbeChunkSize).ToList();
+            IReadOnlyList<CheckResult> liveResults;
+            using (var probeCts = CancellationTokenSource.CreateLinkedTokenSource(operationToken))
+            {
+                probeCts.CancelAfter(remainingProbeBudget);
+                try
+                {
+                    liveResults = await _serverCheckGate.RunForegroundAsync(
+                        token => _bulkServerChecker.CheckManyAsync(chunk, token),
+                        probeCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (operationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    // Probe budget elapsed; report the original verification failure below.
+                    break;
+                }
+            }
+
+            await PersistFallbackChecksAsync(liveResults, operationToken).ConfigureAwait(false);
+
+            var resultsById = liveResults.ToDictionary(static result => result.ServerId, StringComparer.OrdinalIgnoreCase);
+            var verified = chunk
+                .Where(candidate => resultsById.TryGetValue(candidate.Id, out var result)
+                    && result.Success
+                    && result.ProxyHttp204Connected
+                    && result.HttpStatus == 204)
+                .Take(MaxFallbackConnectAttempts)
+                .ToList();
+            if (verified.Count == 0)
+            {
+                continue;
+            }
+
+            Publish(IpcEvents.Failover, new
+            {
+                Message = automaticRecovery
+                    ? "Tunnel health recovery is probing live-verified fallback servers."
+                    : "Selected server failed real verification; trying live-verified fallback servers.",
+                FailedServerId = failedServer.Id,
+                NextServerId = verified[0].Id,
+                Attempt = attempts + 1,
+                Reason = firstReason,
+                VerifiedCandidates = verified.Count,
+            });
+
+            for (var index = 0; index < verified.Count; index++)
+            {
+                if (attempts >= MaxFallbackConnectAttempts || elapsed.Elapsed >= FallbackTotalBudget)
+                {
+                    break;
+                }
+
+                operationToken.ThrowIfCancellationRequested();
+                attempts++;
+                var candidate = verified[index];
+                try
+                {
+                    await ConnectCoreAsync(candidate, mode, operationToken, epoch).ConfigureAwait(false);
+                    _runtimeFailoverCandidates = verified.Skip(index + 1).ToList();
+                    Publish(IpcEvents.Failover, new
+                    {
+                        Message = automaticRecovery
+                            ? "Tunnel restored via a live-verified fallback server."
+                            : "Connected via a live-verified fallback server after the selected server failed verification.",
+                        FailedServerId = failedServer.Id,
+                        ConnectedServerId = candidate.Id,
+                        FailedAttempts = attempts,
+                        Reason = firstReason,
+                    });
+                    return true;
+                }
+                catch (OperationCanceledException) when (operationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception candidateFailure) when (ShouldFailOver(candidateFailure))
+                {
+                    var next = index + 1 < verified.Count
+                        && attempts < MaxFallbackConnectAttempts
+                        && elapsed.Elapsed < FallbackTotalBudget
+                        ? verified[index + 1]
+                        : null;
+                    Publish(IpcEvents.Failover, new
+                    {
+                        Message = next is null
+                            ? "Fallback server failed real verification; probing the next candidates."
+                            : "Fallback server failed real verification; trying the next live-verified server.",
+                        FailedServerId = candidate.Id,
+                        NextServerId = next?.Id,
+                        Attempt = attempts,
+                        Reason = candidateFailure is VpnConnectionException candidateConnectionException
+                            ? candidateConnectionException.Code
+                            : candidateFailure.GetType().Name,
+                    });
+                }
+            }
+        }
+
+        _runtimeFailoverCandidates = [];
+        return false;
+    }
+
+    private async Task PersistFallbackChecksAsync(
+        IReadOnlyList<CheckResult> results,
+        CancellationToken cancellationToken)
+    {
+        if (results.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await _checkRepository.AddResultsAsync(results, cancellationToken).ConfigureAwait(false);
+            NotifyServersUpdated();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // The fallback connection must not depend on persisting fresh diagnostics.
+        }
+    }
+
+    private async Task<IReadOnlyList<ServerConfig>> LoadFallbackCandidatesAsync(
+        ServerConfig failedServer,
+        CancellationToken cancellationToken)
+    {
+        await _serverRepository.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        await _checkRepository.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        var servers = await _serverRepository.ListServersAsync(new ServerFilter { Enabled = true }, cancellationToken).ConfigureAwait(false);
+        var latestChecks = (await _checkRepository.GetLatestResultsAsync(cancellationToken).ConfigureAwait(false))
+            .ToDictionary(static check => check.ServerId, StringComparer.OrdinalIgnoreCase);
+        return ConnectionFallbackPlanner.SelectCandidates(
+            failedServer,
+            servers,
+            latestChecks,
+            DateTimeOffset.UtcNow,
+            maxCandidates: FallbackProbePoolSize);
     }
 
     public async Task ConnectBestAsync(
@@ -765,11 +1049,14 @@ public sealed class ConnectionManager : IAsyncDisposable
                 throw new OperationCanceledException(operationToken);
             }
 
+            // Covers the gate wait, the live probe pass and all connect attempts, so a sparse
+            // public pool cannot keep "Connect best" busy for minutes on end.
+            var connectWatch = Stopwatch.StartNew();
             _runtimeFailoverCandidates = [];
             _disconnectPendingCleanup = false;
             SetState(TunnelState.Checking, mode, errorCode: null, errorMessage: null);
             var result = checkServers
-                ? await _serverCheckGate.RunAsync(
+                ? await _serverCheckGate.RunForegroundAsync(
                     token => _connectBest.FindBestAsync(filter, checkServers: true, token),
                     operationToken).ConfigureAwait(false)
                 : await _connectBest.FindBestAsync(filter, checkServers: false, operationToken).ConfigureAwait(false);
@@ -793,14 +1080,16 @@ public sealed class ConnectionManager : IAsyncDisposable
 
             await DisconnectCoreAsync().ConfigureAwait(false);
             _disconnectPendingCleanup = false;
+            var attempts = 0;
             Exception? lastException = null;
             for (var attempt = 0; attempt < candidates.Count; attempt++)
             {
                 var server = candidates[attempt];
+                attempts++;
                 try
                 {
                     await ConnectCoreAsync(server, mode, operationToken, epoch).ConfigureAwait(false);
-                    _runtimeFailoverCandidates = candidates.Skip(attempt + 1).ToList();
+                    _runtimeFailoverCandidates = candidates.Skip(attempt + 1).Take(8).ToList();
                     if (attempt > 0)
                     {
                         Publish(IpcEvents.Failover, new
@@ -822,11 +1111,12 @@ public sealed class ConnectionManager : IAsyncDisposable
                 {
                     lastException = ex;
                     var canFailOver = ShouldFailOver(ex);
-                    var next = canFailOver && attempt + 1 < candidates.Count ? candidates[attempt + 1] : null;
+                    var withinBudget = attempts < MaxConnectBestAttempts && connectWatch.Elapsed < ConnectBestTotalBudget;
+                    var next = canFailOver && withinBudget && attempt + 1 < candidates.Count ? candidates[attempt + 1] : null;
                     Publish(IpcEvents.Failover, new
                     {
                         Message = next is null
-                            ? "Automatic failover exhausted all matching servers."
+                            ? "Automatic failover stopped: attempt or time budget exhausted."
                             : "Server connection failed; trying the next ranked server.",
                         FailedServerId = server.Id,
                         NextServerId = next?.Id,
@@ -1461,10 +1751,28 @@ public sealed class ConnectionManager : IAsyncDisposable
             }
 
             _runtimeFailoverCandidates = [];
+            if (lastException is not null && ShouldFailOver(lastException))
+            {
+                // The short runtime list from the previous failover is exhausted (or empty).
+                // Probe the ranked fallback pool again so automatic recovery has the same live
+                // verification chance as a manual connect instead of giving up on stale rows.
+                if (await TryConnectViaFallbackPoolAsync(
+                        failedServer,
+                        lastException,
+                        mode,
+                        operationEpoch,
+                        automaticRecovery: true,
+                        cancellationToken).ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+
             var failure = lastException as VpnConnectionException;
             SetState(
                 TunnelState.Failed,
                 mode,
+                failedServer,
                 failure?.Code ?? nameof(TunnelFailureKind.VerificationFailed),
                 "Tunnel health check failed and connectivity could not be restored automatically.");
         }
@@ -1482,7 +1790,7 @@ public sealed class ConnectionManager : IAsyncDisposable
                 mode,
                 ex is VpnConnectionException connectionException ? connectionException.Code : nameof(TunnelFailureKind.Internal),
                 "Tunnel health recovery failed unexpectedly.");
-            PublishError(ex.GetType().Name);
+            PublishError(ex.GetType().Name, ex.Message);
         }
     }
 
@@ -1548,13 +1856,24 @@ public sealed class ConnectionManager : IAsyncDisposable
 
         bool Superseded() => operationEpoch != 0 && operationEpoch != Volatile.Read(ref _operationEpoch);
 
+        var stage = "startup";
+        var connectWatch = Stopwatch.StartNew();
+        if (_logger is not null)
+        {
+            LogConnectStarted(_logger, server.Id, server.Protocol, mode);
+        }
+
+        RecordConnectionLog($"Connect started: server={ShortId(server.Id)} protocol={server.Protocol} mode={mode}");
+
         try
         {
+            stage = "admin-check";
             if (mode == VpnConnectionMode.Tunnel && !IsAdministrator())
             {
                 throw CheckFailure(nameof(TunnelFailureKind.AdminRequired), "Administrator permissions are required for TUN/Wintun, routes and DNS.");
             }
 
+            stage = "kill-switch";
             if (_killSwitchEnabled)
             {
                 await ApplyKillSwitchAsync(server, cancellationToken).ConfigureAwait(false);
@@ -1563,6 +1882,7 @@ public sealed class ConnectionManager : IAsyncDisposable
             SetState(TunnelState.Checking, mode, server, errorCode: null, errorMessage: null);
             SetState(TunnelState.Connecting, mode, server, errorCode: null, errorMessage: null);
 
+            stage = "prepare-config";
             var renderOptions = _renderOptions with
             {
                 Mode = mode,
@@ -1588,6 +1908,7 @@ public sealed class ConnectionManager : IAsyncDisposable
             var verificationPort = mode == VpnConnectionMode.Tunnel ? GetFreeLoopbackPort() : (int?)null;
             var clashApiPort = GetFreeLoopbackPort();
             var clashApiSecret = Guid.NewGuid().ToString("N");
+            stage = "render-config";
             var config = SingBoxConfigRenderer.Render(server, renderOptions with
             {
                 VerificationProxyPort = verificationPort,
@@ -1595,6 +1916,7 @@ public sealed class ConnectionManager : IAsyncDisposable
                 ClashApiSecret = clashApiSecret,
             });
 
+            stage = "recovery-journal";
             var journal = new RecoveryJournal
             {
                 ConnectionId = _connectionId,
@@ -1606,19 +1928,24 @@ public sealed class ConnectionManager : IAsyncDisposable
             };
             await _recovery.SaveAsync(journal, cancellationToken).ConfigureAwait(false);
 
+            stage = "core-start";
             await _core.StartAsync(config, requireWintun: mode == VpnConnectionMode.Tunnel, cancellationToken: cancellationToken).ConfigureAwait(false);
+            stage = "recovery-journal";
             journal = journal with
             {
                 CoreProcessId = _core.ProcessId,
                 CoreExecutablePath = _core.ExecutablePath,
             };
             await _recovery.SaveAsync(journal, cancellationToken).ConfigureAwait(false);
+            stage = "core-ready";
             await WaitForCoreReadyAsync(cancellationToken).ConfigureAwait(false);
+            stage = "tun-route";
             if (mode == VpnConnectionMode.Tunnel)
             {
                 await WaitForTunRouteAsync(renderOptions.AdapterName, cancellationToken).ConfigureAwait(false);
             }
 
+            stage = "verification";
             ProxyHttpCheckResult verification;
             Uri? probeProxy;
             if (mode == VpnConnectionMode.SystemProxy)
@@ -1643,12 +1970,14 @@ public sealed class ConnectionManager : IAsyncDisposable
                 throw CheckFailure(nameof(TunnelFailureKind.VerificationFailed), reason);
             }
 
+            stage = "system-proxy";
             if (mode == VpnConnectionMode.SystemProxy)
             {
                 _proxyApplication = WindowsSystemProxyManager.ApplyLoopbackProxy(renderOptions.LocalProxyListen, renderOptions.LocalProxyPort);
                 await _recovery.SaveAsync(journal with { ProxyApplication = _proxyApplication }, cancellationToken).ConfigureAwait(false);
             }
 
+            stage = "connected";
             _connectedAt = DateTimeOffset.UtcNow;
             _runtimeProbeProxy = probeProxy;
             _healthTracker.Reset();
@@ -1677,10 +2006,21 @@ public sealed class ConnectionManager : IAsyncDisposable
                 new Uri($"http://127.0.0.1:{clashApiPort}/connections", UriKind.Absolute),
                 clashApiSecret,
                 connectionId);
+            RecordConnectionLog($"Connect completed: server={ShortId(server.Id)} mode={mode} latency={verification.LatencyMs}ms elapsed={connectWatch.ElapsedMilliseconds}ms");
+            if (_logger is not null)
+            {
+                LogConnectCompleted(_logger, server.Id, mode, connectWatch.ElapsedMilliseconds, verification.LatencyMs);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            await RollbackQuietlyAsync().ConfigureAwait(false);
+            RecordConnectionLog($"Connect canceled at stage {stage}.");
+            if (_logger is not null)
+            {
+                LogConnectCanceled(_logger, stage);
+            }
+
+            await RollbackQuietlyAsync(stage).ConfigureAwait(false);
             if (!Superseded())
             {
                 SetState(TunnelState.Failed, mode, nameof(TunnelFailureKind.Canceled), "Connection canceled.");
@@ -1691,11 +2031,24 @@ public sealed class ConnectionManager : IAsyncDisposable
         catch (Exception ex)
         {
             var connectionException = ex as VpnConnectionException ?? ConvertException(ex);
+            var safeMessage = SensitiveDataSanitizer.Sanitize(connectionException.Message);
+            RecordConnectionLog($"Connect failed: {connectionException.Code} stage={stage} error={ex.GetType().Name}: {safeMessage}");
+            if (_logger is not null)
+            {
+                LogConnectFailed(
+                    _logger,
+                    connectionException.Code,
+                    ex.GetType().Name,
+                    stage,
+                    connectWatch.ElapsedMilliseconds,
+                    SingBoxProcess.CleanDiagnosticText(safeMessage, 300));
+            }
+
             await StopTrafficSamplerAsync().ConfigureAwait(false);
-            await RollbackQuietlyAsync().ConfigureAwait(false);
+            await RollbackQuietlyAsync(stage).ConfigureAwait(false);
             if (!Superseded())
             {
-                SetState(TunnelState.Failed, mode, connectionException.Code, SensitiveDataSanitizer.Sanitize(connectionException.Message));
+                SetState(TunnelState.Failed, mode, connectionException.Code, safeMessage);
             }
 
             throw connectionException;
@@ -1705,11 +2058,37 @@ public sealed class ConnectionManager : IAsyncDisposable
     private async Task<ProxyHttpCheckResult> WaitForVerificationAsync(Uri? proxyUri, bool directThroughTunnel, CancellationToken cancellationToken)
     {
         var verificationUrl = new Uri(_verificationUrl);
+        var useProxy = !directThroughTunnel;
         ProxyHttpCheckResult? last = null;
+        var attempts = 0;
+        var stopwatch = Stopwatch.StartNew();
         var deadline = DateTimeOffset.UtcNow + _verificationTimeout;
         while (DateTimeOffset.UtcNow < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!_core.IsRunning)
+            {
+                var exited = new ProxyHttpCheckResult
+                {
+                    FailureKind = CheckFailureKind.ProxyUnavailable,
+                    ErrorSanitized = "sing-box exited before the tunnel was verified.",
+                };
+                if (_logger is not null)
+                {
+                    LogVerificationFailed(
+                        _logger,
+                        useProxy,
+                        attempts,
+                        exited.FailureKind,
+                        last?.HttpStatus,
+                        stopwatch.ElapsedMilliseconds,
+                        exited.ErrorSanitized);
+                }
+
+                RecordConnectionLog($"Verification failed (proxy={useProxy}, attempts={attempts}, kind={exited.FailureKind}): {exited.ErrorSanitized}");
+                return exited;
+            }
+
             var remaining = deadline - DateTimeOffset.UtcNow;
             var attemptTimeout = remaining < TimeSpan.FromSeconds(3) ? remaining : TimeSpan.FromSeconds(3);
             if (attemptTimeout <= TimeSpan.Zero)
@@ -1717,18 +2096,38 @@ public sealed class ConnectionManager : IAsyncDisposable
                 break;
             }
 
+            attempts++;
             last = directThroughTunnel
                 ? await _verificationProxy.CheckDirectHttp204Async(verificationUrl, attemptTimeout, cancellationToken).ConfigureAwait(false)
                 : await _verificationProxy.CheckHttp204Async(verificationUrl, proxyUri, attemptTimeout, cancellationToken).ConfigureAwait(false);
             if (last.IsHttp204)
             {
+                if (_logger is not null)
+                {
+                    LogVerificationSucceeded(_logger, useProxy, attempts, last.LatencyMs, stopwatch.ElapsedMilliseconds);
+                }
+
                 return last;
             }
 
             await Task.Delay(250, cancellationToken).ConfigureAwait(false);
         }
 
-        return last ?? new ProxyHttpCheckResult { FailureKind = CheckFailureKind.Timeout, ErrorSanitized = "Verification timed out." };
+        var result = last ?? new ProxyHttpCheckResult { FailureKind = CheckFailureKind.Timeout, ErrorSanitized = "Verification timed out." };
+        if (_logger is not null)
+        {
+            LogVerificationFailed(
+                _logger,
+                useProxy,
+                attempts,
+                result.FailureKind,
+                result.HttpStatus,
+                stopwatch.ElapsedMilliseconds,
+                SingBoxProcess.CleanDiagnosticText(result.ErrorSanitized, 300));
+        }
+
+        RecordConnectionLog($"Verification failed (proxy={useProxy}, attempts={attempts}, kind={result.FailureKind}, status={result.HttpStatus}): {result.ErrorSanitized}");
+        return result;
     }
 
     private async Task<SplitTunnelingOptions> LoadSplitTunnelingAsync(CancellationToken cancellationToken)
@@ -1837,17 +2236,43 @@ public sealed class ConnectionManager : IAsyncDisposable
     [DllImport("iphlpapi.dll")]
     private static extern uint GetBestInterfaceEx(ref SockaddrIn destination, out uint bestInterfaceIndex);
 
-    private async Task RollbackQuietlyAsync()
+    private async Task RollbackQuietlyAsync(string stage)
     {
         try
         {
             await DisconnectCoreAsync().ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex)
         {
             // Best-effort rollback; original connection error wins.
+            RecordConnectionLog($"Rollback failed at stage {stage}: {ex.GetType().Name}: {ex.Message}");
+            if (_logger is not null)
+            {
+                LogRollbackFailed(
+                    _logger,
+                    stage,
+                    ex.GetType().Name,
+                    SingBoxProcess.CleanDiagnosticText(ex.Message, 300));
+            }
         }
     }
+
+    private void RecordConnectionLog(string message)
+    {
+        var cleaned = SingBoxProcess.CleanDiagnosticText(message, 400);
+        if (cleaned.Length == 0)
+        {
+            return;
+        }
+
+        _recentConnectionLogs.Enqueue($"{DateTimeOffset.Now:HH:mm:ss} [connection] {cleaned}");
+        while (_recentConnectionLogs.Count > 200)
+        {
+            _recentConnectionLogs.TryDequeue(out _);
+        }
+    }
+
+    private static string ShortId(string id) => id.Length <= 8 ? id : id[..8];
 
     private async Task DisconnectCoreAsync()
     {
@@ -2156,13 +2581,31 @@ public sealed class ConnectionManager : IAsyncDisposable
 
     private static VpnConnectionException ConvertException(Exception exception)
     {
+        static string DetailOr(string? detail, string fallback)
+        {
+            var cleaned = SingBoxProcess.CleanDiagnosticText(detail, 300);
+            return cleaned.Length == 0 ? fallback : cleaned;
+        }
+
         return exception switch
         {
             FileNotFoundException => CheckFailure(nameof(TunnelFailureKind.CoreMissing), "sing-box or Wintun was not found."),
             UnauthorizedAccessException => CheckFailure(nameof(TunnelFailureKind.AdminRequired), "Required permissions or file access are missing."),
             TimeoutException => CheckFailure(nameof(TunnelFailureKind.CoreStartFailed), "Operation timed out."),
             FormatException => CheckFailure(nameof(TunnelFailureKind.InvalidConfig), "Invalid server configuration."),
-            NotSupportedException => CheckFailure(nameof(TunnelFailureKind.Unsupported), "Server transport or protocol is not supported."),
+            JsonException => CheckFailure(nameof(TunnelFailureKind.InvalidConfig), "Invalid server configuration."),
+            ArgumentOutOfRangeException => CheckFailure(nameof(TunnelFailureKind.InvalidConfig), "Invalid server configuration."),
+            ArgumentException argumentException => CheckFailure(
+                nameof(TunnelFailureKind.InvalidConfig),
+                DetailOr(argumentException.Message, "Invalid server configuration.")),
+            NotSupportedException notSupportedException => CheckFailure(
+                nameof(TunnelFailureKind.Unsupported),
+                DetailOr(notSupportedException.Message, "Server transport or protocol is not supported.")),
+            InvalidOperationException invalidOperationException => CheckFailure(
+                nameof(TunnelFailureKind.CoreStartFailed),
+                DetailOr(invalidOperationException.Message, "sing-box failed to start or rejected generated configuration.")),
+            Win32Exception => CheckFailure(nameof(TunnelFailureKind.CoreStartFailed), "sing-box could not be started."),
+            IOException => CheckFailure(nameof(TunnelFailureKind.CoreStartFailed), "sing-box runtime files could not be accessed."),
             _ => CheckFailure(nameof(TunnelFailureKind.Internal), "VPN connection failed. Check sanitized logs."),
         };
     }
@@ -2185,6 +2628,7 @@ public sealed class ConnectionManager : IAsyncDisposable
                 ServerId = server?.Id ?? _status.ServerId,
                 ServerName = server?.DisplayName ?? _status.ServerName,
                 Country = server?.Country ?? _status.Country,
+                PingMs = state == TunnelState.Connected ? _status.PingMs : null,
                 ErrorCode = errorCode,
                 ErrorMessage = errorMessage,
                 KillSwitch = _killSwitchEnabled,
@@ -2292,9 +2736,19 @@ public sealed class ConnectionManager : IAsyncDisposable
         EventRaised?.Invoke(ipcEvent);
     }
 
-    private void PublishError(string errorType)
+    private void PublishError(string errorType, string? message = null)
     {
-        Publish(IpcEvents.Error, new { ErrorType = errorType });
+        var cleaned = message is null ? null : SingBoxProcess.CleanDiagnosticText(message, 300);
+        if (cleaned is { Length: > 0 })
+        {
+            RecordConnectionLog($"Service error: {errorType}: {cleaned}");
+        }
+
+        Publish(IpcEvents.Error, new
+        {
+            ErrorType = errorType,
+            Message = cleaned,
+        });
     }
 
     public void NotifySourcesUpdated()
@@ -2308,8 +2762,43 @@ public sealed class ConnectionManager : IAsyncDisposable
         Publish(IpcEvents.ServersUpdated, BuildStatusSnapshot());
     }
 
+    /// <summary>Publishes one finished background auto-check batch for live list updates in the UI.</summary>
+    public void PublishAutoCheckedServers(IReadOnlyList<CheckResult> results)
+    {
+        if (results.Count == 0)
+        {
+            return;
+        }
+
+        Publish(IpcEvents.ServersChecked, results);
+    }
+
+    [LoggerMessage(EventId = 4001, Level = LogLevel.Information, Message = "Connect started: Server={ServerId} Protocol={Protocol} Mode={Mode}")]
+    private static partial void LogConnectStarted(ILogger logger, string serverId, ServerProtocol protocol, VpnConnectionMode mode);
+
+    [LoggerMessage(EventId = 4002, Level = LogLevel.Information, Message = "Connect completed: Server={ServerId} Mode={Mode} ElapsedMs={ElapsedMs} LatencyMs={LatencyMs}")]
+    private static partial void LogConnectCompleted(ILogger logger, string serverId, VpnConnectionMode mode, long elapsedMs, int? latencyMs);
+
+    [LoggerMessage(EventId = 4003, Level = LogLevel.Information, Message = "Connect canceled at stage {Stage}.")]
+    private static partial void LogConnectCanceled(ILogger logger, string stage);
+
+    [LoggerMessage(EventId = 4004, Level = LogLevel.Warning, Message = "Connect failed: Code={Code} ErrorType={ErrorType} Stage={Stage} ElapsedMs={ElapsedMs} Detail={Detail}")]
+    private static partial void LogConnectFailed(ILogger logger, string code, string errorType, string stage, long elapsedMs, string detail);
+
+    [LoggerMessage(EventId = 4005, Level = LogLevel.Warning, Message = "Connect rollback failed at stage {Stage}: ErrorType={ErrorType} Detail={Detail}")]
+    private static partial void LogRollbackFailed(ILogger logger, string stage, string errorType, string detail);
+
+    [LoggerMessage(EventId = 4006, Level = LogLevel.Information, Message = "Verification succeeded: Proxy={UseProxy} Attempts={Attempts} LatencyMs={LatencyMs} ElapsedMs={ElapsedMs}")]
+    private static partial void LogVerificationSucceeded(ILogger logger, bool useProxy, int attempts, int? latencyMs, long elapsedMs);
+
+    [LoggerMessage(EventId = 4007, Level = LogLevel.Warning, Message = "Verification failed: Proxy={UseProxy} Attempts={Attempts} FailureKind={FailureKind} HttpStatus={HttpStatus} ElapsedMs={ElapsedMs} Error={Error}")]
+    private static partial void LogVerificationFailed(ILogger logger, bool useProxy, int attempts, CheckFailureKind failureKind, int? httpStatus, long elapsedMs, string? error);
+
     private static ServerSummary ToServerSummary(ServerConfig server, CheckResult? latestCheck)
     {
+        // Only a verified real connection may surface ping/speed/jitter; failed checks keep
+        // their diagnostic TCP/proxy latency in history but never become a user-visible ping.
+        var verified = latestCheck is { Success: true } ? latestCheck : null;
         return new ServerSummary
         {
             Id = server.Id,
@@ -2321,10 +2810,10 @@ public sealed class ConnectionManager : IAsyncDisposable
             Source = server.Source,
             IsFavorite = server.IsFavorite,
             IsEnabled = server.IsEnabled,
-            LatencyMs = latestCheck?.LatencyMs,
-            DownloadKbps = latestCheck?.DownloadKbps,
-            UploadKbps = latestCheck?.UploadKbps,
-            JitterMs = latestCheck?.JitterMs,
+            LatencyMs = verified?.LatencyMs,
+            DownloadKbps = verified?.DownloadKbps,
+            UploadKbps = verified?.UploadKbps,
+            JitterMs = verified?.JitterMs,
             LastCheckedAt = server.LastCheckedAt ?? latestCheck?.CheckedAt,
             LastSuccessAt = server.LastSuccessAt,
             LastError = server.LastError,

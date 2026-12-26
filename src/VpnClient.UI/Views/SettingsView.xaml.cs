@@ -1,8 +1,10 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Windows;
-using System.Windows.Controls;
 using Microsoft.Win32;
 using VpnClient.UI.Services;
 using VpnClient.UI.ViewModels;
+using Wpf.Ui.Controls;
 
 namespace VpnClient.UI.Views;
 
@@ -18,6 +20,34 @@ public partial class SettingsView : System.Windows.Controls.UserControl
                 await vm.InitializeAsync();
             }
         };
+    }
+
+    private void OnOpenRepositoryClick(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is SettingsViewModel vm)
+        {
+            OpenExternal(vm.RepositoryUrl, vm);
+        }
+    }
+
+    private void OnOpenReleasesClick(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is SettingsViewModel vm)
+        {
+            OpenExternal(vm.ReleasesUrl, vm);
+        }
+    }
+
+    private static void OpenExternal(string url, SettingsViewModel vm)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or PlatformNotSupportedException)
+        {
+            vm.SetStatus(IpcService.Sanitize(ex.Message) ?? vm.StatusMessage, InfoBarSeverity.Error);
+        }
     }
 
     private async void OnExportSanitizedLogsClick(object sender, RoutedEventArgs e)
@@ -43,7 +73,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
             {
-                MessageBox.Show(Window.GetWindow(this), IpcService.Sanitize(ex.Message) ?? loc.T("OperationFailed"), loc.T("AppTitle"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                System.Windows.MessageBox.Show(Window.GetWindow(this), IpcService.Sanitize(ex.Message) ?? loc.T("OperationFailed"), loc.T("AppTitle"), System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
             }
         }
     }

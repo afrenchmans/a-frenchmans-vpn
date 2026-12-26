@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Serilog;
 using VpnClient.Contracts;
 using VpnClient.Core.Checking;
@@ -251,7 +252,8 @@ try
             killSwitch: serviceProvider.GetRequiredService<IKillSwitchManager>(),
             runtimeHealthOptions: runtimeHealthOptions,
             serverCheckGate: serviceProvider.GetRequiredService<ServerCheckGate>(),
-            bulkServerChecker: CreateReachabilityChecker(serviceProvider, checkOptions)));
+            bulkServerChecker: CreateReachabilityChecker(serviceProvider, checkOptions),
+            logger: serviceProvider.GetRequiredService<ILogger<ConnectionManager>>()));
         services.AddSingleton(new PipeSecurityOptions { AllowedUserSids = allowedUserSids });
         services.AddHostedService<IpcServer>();
         services.AddHostedService<EventPipeServer>();
@@ -280,6 +282,7 @@ try
     if (OperatingSystem.IsWindows())
     {
         await host.Services.GetRequiredService<RecoveryManager>().RecoverAsync().ConfigureAwait(false);
+        host.Services.GetRequiredService<SingBoxProcess>().CleanupStaleRuntimeFiles();
         await host.Services.GetRequiredService<ConnectionManager>().RestoreKillSwitchAsync().ConfigureAwait(false);
     }
 
@@ -296,14 +299,15 @@ finally
 
 static SingBoxServerChecker CreateReachabilityChecker(IServiceProvider serviceProvider, ServerCheckOptions checkOptions)
 {
-    // Background and bulk L1 checks only refresh reachability: one HTTP 204 probe,
-    // no speed. Speed samples are expensive (512 KB per server) and belong to interactive L2.
+    // Background and bulk L1 checks refresh reachability only: two HTTP 204 probes
+    // (with a strict 2/2 quorum, so flaky servers fail) and no speed measurement.
+    // Speed samples are expensive (512 KB per server) and belong to interactive L2.
     return new SingBoxServerChecker(
         serviceProvider.GetRequiredService<SingBoxOptions>(),
         checkOptions with
         {
             MaxConcurrency = 4,
-            StabilityProbes = 1,
+            StabilityProbes = 2,
             CheckSpeed = false,
             CheckUpload = false,
         },

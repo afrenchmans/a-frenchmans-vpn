@@ -105,7 +105,15 @@ public sealed partial class SingBoxProcess : IAsyncDisposable
             var check = await CheckConfigurationAsync(configJson, cancellationToken).ConfigureAwait(false);
             if (!check.Success)
             {
-                throw new InvalidOperationException("sing-box rejected generated configuration. Sanitized output: " + check.SanitizedOutput);
+                if (!string.IsNullOrWhiteSpace(check.Error))
+                {
+                    throw new TimeoutException("sing-box configuration check timed out.");
+                }
+
+                var detail = CleanDiagnosticText(check.SanitizedOutput);
+                throw new InvalidOperationException(detail.Length == 0
+                    ? "sing-box rejected generated configuration."
+                    : "sing-box rejected generated configuration: " + detail);
             }
 
             var temporaryPath = _configPath + ".tmp";
@@ -509,6 +517,39 @@ public sealed partial class SingBoxProcess : IAsyncDisposable
         sanitized = SecretAssignmentRegex().Replace(sanitized, match => match.Groups[1].Value + match.Groups[2].Value + "***");
         return sanitized.Length > 4096 ? sanitized[..4096] : sanitized;
     }
+
+    /// <summary>
+    /// Produces a single-line, secret-free diagnostic snippet from core output or exception
+    /// messages: removes ANSI color sequences, temporary config paths and extra whitespace.
+    /// </summary>
+    public static string CleanDiagnosticText(string? value, int maxLength = 300)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxLength);
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        var cleaned = AnsiEscapeRegex().Replace(value, string.Empty);
+        cleaned = SanitizeOutput(cleaned);
+        cleaned = ConfigPathPrefixRegex().Replace(cleaned, "decode config: ");
+        cleaned = WhitespaceRegex().Replace(cleaned, " ").Trim();
+        if (cleaned.Length <= maxLength)
+        {
+            return cleaned;
+        }
+
+        return maxLength == 1 ? "…" : cleaned[..(maxLength - 1)] + "…";
+    }
+
+    [GeneratedRegex(@"\x1b\[[0-9;?]*[ -/]*[@-~]")]
+    private static partial Regex AnsiEscapeRegex();
+
+    [GeneratedRegex(@"(?i)decode config at .*?\.json:\s*")]
+    private static partial Regex ConfigPathPrefixRegex();
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex WhitespaceRegex();
 
     [GeneratedRegex(@"(?i)(\x22(?:uuid|id|password|private_key|public_key|short_id|token|secret|pbk|sid|pre_shared_key)\x22\s*:\s*\x22)[^\x22]*(\x22)")]
     private static partial Regex SecretJsonRegex();

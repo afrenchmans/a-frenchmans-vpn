@@ -1,19 +1,26 @@
 using System.Collections.ObjectModel;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using VpnClient.Contracts;
 using VpnClient.UI.Services;
+using Wpf.Ui.Controls;
 
 namespace VpnClient.UI.ViewModels;
 
-public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
+public enum SourceAddMode
+{
+    Url,
+    Manual,
+}
+
+public sealed class SourcesViewModel : ViewModelBase
 {
     private readonly IpcService _ipc;
     private readonly ServersViewModel _servers;
     private readonly LocalizationService _loc = LocalizationService.Instance;
 
     private string _searchText = string.Empty;
-    private SourceSummary? _selectedSource;
+    private SourceItemViewModel? _selectedSource;
+    private SourceAddMode _addMode = SourceAddMode.Url;
     private string _addSourceUrl = string.Empty;
     private string _addSourceName = string.Empty;
     private string _sourceType = SourceTypeAuto;
@@ -21,7 +28,6 @@ public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
     private string _manualSourceText = string.Empty;
     private bool _removeSourceServers;
     private bool _isBusy;
-    private string _statusMessage = string.Empty;
     private CancellationTokenSource? _operationCts;
 
     public const string SourceTypeAuto = "Auto";
@@ -36,19 +42,18 @@ public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
         _servers = servers;
 
         RefreshCommand = new AsyncRelayCommand(RefreshAsync, () => !IsBusy);
-        AddSourceCommand = new AsyncRelayCommand(AddSourceAsync, () => !string.IsNullOrWhiteSpace(AddSourceUrl) && !IsBusy);
-        AddCustomSubscriptionCommand = new AsyncRelayCommand(AddSourceAsync, () => !string.IsNullOrWhiteSpace(AddSourceUrl) && !IsBusy);
-        AddManualSourceCommand = new AsyncRelayCommand(AddManualSourceAsync, () => !string.IsNullOrWhiteSpace(ManualSourceText) && !IsBusy);
-        AddWireGuardSourceCommand = new AsyncRelayCommand(AddWireGuardSourceAsync, () => !string.IsNullOrWhiteSpace(AddSourceUrl) && !IsBusy);
+        AddSourceCommand = new AsyncRelayCommand(AddSourceAsync, () => IsUrlMode && !string.IsNullOrWhiteSpace(AddSourceUrl) && !IsBusy);
+        AddManualSourceCommand = new AsyncRelayCommand(AddManualSourceAsync, () => IsManualMode && !string.IsNullOrWhiteSpace(ManualSourceText) && !IsBusy);
         RemoveSourceCommand = new AsyncRelayCommand(RemoveSourceAsync, () => SelectedSource is not null && !IsBusy);
         RefreshSourceCommand = new AsyncRelayCommand(RefreshSourceAsync, () => SelectedSource is not null && !IsBusy);
+        RefreshRowCommand = new AsyncRelayCommand<SourceItemViewModel>(RefreshRowAsync, item => item is not null && !IsBusy);
         RefreshAllSourcesCommand = new AsyncRelayCommand(RefreshAllSourcesAsync, () => !IsBusy);
         CancelCommand = new RelayCommand(Cancel);
     }
 
-    public ObservableCollection<SourceSummary> Sources { get; } = [];
+    public ObservableCollection<SourceItemViewModel> Sources { get; } = [];
 
-    public ObservableCollection<SourceSummary> FilteredSources { get; } = [];
+    public ObservableCollection<SourceItemViewModel> FilteredSources { get; } = [];
 
     public ObservableCollection<string> SourceTypes { get; } =
     [
@@ -59,29 +64,61 @@ public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
         SourceTypeWireGuard,
     ];
 
+    public IReadOnlyList<SourceAddMode> AddModes { get; } = Enum.GetValues<SourceAddMode>();
+
     public IAsyncRelayCommand RefreshCommand { get; }
 
     public IAsyncRelayCommand AddSourceCommand { get; }
 
-    public IAsyncRelayCommand AddCustomSubscriptionCommand { get; }
-
     public IAsyncRelayCommand AddManualSourceCommand { get; }
-
-    public IAsyncRelayCommand AddWireGuardSourceCommand { get; }
 
     public IAsyncRelayCommand RemoveSourceCommand { get; }
 
     public IAsyncRelayCommand RefreshSourceCommand { get; }
 
+    public IAsyncRelayCommand<SourceItemViewModel> RefreshRowCommand { get; }
+
     public IAsyncRelayCommand RefreshAllSourcesCommand { get; }
 
     public IRelayCommand CancelCommand { get; }
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1822", Justification = "MVVM capability property exposed for UI consumers.")]
-    public bool EnableDisableSupported => false;
+    public SourceAddMode AddMode
+    {
+        get => _addMode;
+        set
+        {
+            if (SetProperty(ref _addMode, value))
+            {
+                OnPropertyChanged(nameof(IsUrlMode));
+                OnPropertyChanged(nameof(IsManualMode));
+                NotifyCommandsChanged();
+            }
+        }
+    }
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1822", Justification = "MVVM capability property exposed for UI consumers.")]
-    public bool SourceTypeListExposed => false;
+    public bool IsUrlMode
+    {
+        get => AddMode == SourceAddMode.Url;
+        set
+        {
+            if (value)
+            {
+                AddMode = SourceAddMode.Url;
+            }
+        }
+    }
+
+    public bool IsManualMode
+    {
+        get => AddMode == SourceAddMode.Manual;
+        set
+        {
+            if (value)
+            {
+                AddMode = SourceAddMode.Manual;
+            }
+        }
+    }
 
     public string SearchText
     {
@@ -95,7 +132,7 @@ public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    public SourceSummary? SelectedSource
+    public SourceItemViewModel? SelectedSource
     {
         get => _selectedSource;
         set
@@ -116,8 +153,6 @@ public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
             if (SetProperty(ref _addSourceUrl, value))
             {
                 AddSourceCommand.NotifyCanExecuteChanged();
-                AddCustomSubscriptionCommand.NotifyCanExecuteChanged();
-                AddWireGuardSourceCommand.NotifyCanExecuteChanged();
             }
         }
     }
@@ -158,6 +193,8 @@ public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
         set => SetProperty(ref _removeSourceServers, value);
     }
 
+    public bool IsSourceListEmpty => FilteredSources.Count == 0;
+
     public bool IsBusy
     {
         get => _isBusy;
@@ -170,12 +207,6 @@ public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    public string StatusMessage
-    {
-        get => _statusMessage;
-        set => SetProperty(ref _statusMessage, IpcService.Sanitize(value) ?? string.Empty);
-    }
-
     public async Task RefreshAsync()
     {
         if (IsBusy)
@@ -183,36 +214,49 @@ public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
-        await RunAsync(RefreshCoreAsync).ConfigureAwait(true);
+        await RunAsync(async token =>
+        {
+            await RefreshCoreAsync(token).ConfigureAwait(true);
+            ClearStatus();
+        }).ConfigureAwait(true);
     }
 
     private async Task RefreshCoreAsync(CancellationToken token)
     {
         var selectedId = SelectedSource?.Id;
         var sources = await _ipc.ListSourcesAsync(token).ConfigureAwait(true) ?? [];
-        Sources.Clear();
+        var existing = Sources.ToDictionary(static source => source.Id, StringComparer.OrdinalIgnoreCase);
+        var ordered = new List<SourceItemViewModel>();
         foreach (var source in sources.OrderBy(static source => source.Name, StringComparer.OrdinalIgnoreCase))
         {
-            Sources.Add(source);
+            if (existing.Remove(source.Id, out var item))
+            {
+                item.Update(source);
+            }
+            else
+            {
+                item = new SourceItemViewModel(source);
+            }
+
+            ordered.Add(item);
+        }
+
+        Sources.Clear();
+        foreach (var item in ordered)
+        {
+            Sources.Add(item);
         }
 
         RebuildFilter();
         if (selectedId is not null)
         {
-            SelectedSource = Sources.FirstOrDefault(source => source.Id == selectedId);
+            SelectedSource = Sources.FirstOrDefault(source => string.Equals(source.Id, selectedId, StringComparison.OrdinalIgnoreCase));
         }
-        else if (Sources.Count > 0)
-        {
-            SelectedSource = Sources.First();
-        }
+
+        SelectedSource ??= FilteredSources.FirstOrDefault() ?? Sources.FirstOrDefault();
     }
 
     private async Task AddSourceAsync()
-    {
-        await AddSourceCoreAsync(SourceType).ConfigureAwait(true);
-    }
-
-    private async Task AddSourceCoreAsync(string sourceType)
     {
         if (string.IsNullOrWhiteSpace(AddSourceUrl))
         {
@@ -228,19 +272,15 @@ public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
                     Url = AddSourceUrl.Trim(),
                     Name = string.IsNullOrWhiteSpace(AddSourceName) ? null : AddSourceName.Trim(),
                     UpdateIntervalMinutes = UpdateIntervalMinutes,
-                    SourceType = sourceType,
+                    SourceType = SourceType,
                 },
                 token).ConfigureAwait(true);
             AddSourceUrl = string.Empty;
             AddSourceName = string.Empty;
             await RefreshCoreAsync(token).ConfigureAwait(true);
             await _servers.RefreshAsync().ConfigureAwait(true);
+            SetStatus(_loc.T("SourceAdded"), InfoBarSeverity.Success);
         }).ConfigureAwait(true);
-    }
-
-    private async Task AddWireGuardSourceAsync()
-    {
-        await AddSourceCoreAsync(SourceTypeWireGuard).ConfigureAwait(true);
     }
 
     private async Task AddManualSourceAsync()
@@ -258,6 +298,7 @@ public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
                 token).ConfigureAwait(true);
             ManualSourceText = string.Empty;
             await _servers.RefreshAsync().ConfigureAwait(true);
+            SetStatus(_loc.T("ServerAdded"), InfoBarSeverity.Success);
         }).ConfigureAwait(true);
     }
 
@@ -277,22 +318,53 @@ public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
                 token).ConfigureAwait(true);
             await RefreshCoreAsync(token).ConfigureAwait(true);
             await _servers.RefreshAsync().ConfigureAwait(true);
+            SetStatus(_loc.T("SourceRemoved"), InfoBarSeverity.Success);
         }).ConfigureAwait(true);
     }
 
     private async Task RefreshSourceAsync()
     {
-        if (SelectedSource is null)
+        var source = SelectedSource;
+        if (source is null)
         {
             return;
         }
 
-        var id = SelectedSource.Id;
+        await RefreshRowAsync(source).ConfigureAwait(true);
+    }
+
+    private async Task RefreshRowAsync(SourceItemViewModel? item)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        var id = item.Id;
         await RunAsync(async token =>
         {
-            await _ipc.SendAsync(IpcCommands.RefreshSource, IpcClient.StringPayload(id), token).ConfigureAwait(true);
-            await RefreshCoreAsync(token).ConfigureAwait(true);
-            await _servers.RefreshAsync().ConfigureAwait(true);
+            item.ClearOperationError();
+            item.IsRefreshing = true;
+            try
+            {
+                await _ipc.SendAsync(IpcCommands.RefreshSource, IpcClient.StringPayload(id), token).ConfigureAwait(true);
+                await RefreshCoreAsync(token).ConfigureAwait(true);
+                await _servers.RefreshAsync().ConfigureAwait(true);
+                SetStatus(_loc.T("SourcesRefreshed"), InfoBarSeverity.Success);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                item.SetOperationError(DescribeError(ex));
+                throw;
+            }
+            finally
+            {
+                item.IsRefreshing = false;
+                foreach (var source in Sources.Where(source => string.Equals(source.Id, id, StringComparison.OrdinalIgnoreCase)))
+                {
+                    source.IsRefreshing = false;
+                }
+            }
         }).ConfigureAwait(true);
     }
 
@@ -300,9 +372,26 @@ public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
     {
         await RunAsync(async token =>
         {
-            await _ipc.SendAsync(IpcCommands.RefreshAllSources, cancellationToken: token).ConfigureAwait(true);
-            await RefreshCoreAsync(token).ConfigureAwait(true);
-            await _servers.RefreshAsync().ConfigureAwait(true);
+            foreach (var source in Sources)
+            {
+                source.ClearOperationError();
+                source.IsRefreshing = true;
+            }
+
+            try
+            {
+                await _ipc.SendAsync(IpcCommands.RefreshAllSources, cancellationToken: token).ConfigureAwait(true);
+                await RefreshCoreAsync(token).ConfigureAwait(true);
+                await _servers.RefreshAsync().ConfigureAwait(true);
+                SetStatus(_loc.T("SourcesRefreshed"), InfoBarSeverity.Success);
+            }
+            finally
+            {
+                foreach (var source in Sources)
+                {
+                    source.IsRefreshing = false;
+                }
+            }
         }).ConfigureAwait(true);
     }
 
@@ -318,6 +407,8 @@ public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
         {
             FilteredSources.Add(source);
         }
+
+        OnPropertyChanged(nameof(IsSourceListEmpty));
     }
 
     private async Task RunAsync(Func<CancellationToken, Task> operation)
@@ -338,17 +429,22 @@ public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            StatusMessage = _loc.T("OperationCanceled");
+            SetStatus(_loc.T("OperationCanceled"), InfoBarSeverity.Warning);
         }
         catch (Exception ex)
         {
-            var message = ex is IpcException ipc ? ipc.Message : ex.Message;
-            StatusMessage = IpcService.Sanitize(message) ?? _loc.T("OperationFailed");
+            SetStatus(DescribeError(ex), InfoBarSeverity.Error);
         }
         finally
         {
             IsBusy = false;
         }
+    }
+
+    private static string DescribeError(Exception exception)
+    {
+        var message = exception is IpcException ipc ? ipc.Message : exception.Message;
+        return IpcService.Sanitize(message) ?? LocalizationService.Instance.T("OperationFailed");
     }
 
     private void Cancel()
@@ -360,19 +456,26 @@ public sealed class SourcesViewModel : ObservableObject, IAsyncDisposable
     {
         RefreshCommand.NotifyCanExecuteChanged();
         AddSourceCommand.NotifyCanExecuteChanged();
-        AddCustomSubscriptionCommand.NotifyCanExecuteChanged();
         AddManualSourceCommand.NotifyCanExecuteChanged();
-        AddWireGuardSourceCommand.NotifyCanExecuteChanged();
         RemoveSourceCommand.NotifyCanExecuteChanged();
         RefreshSourceCommand.NotifyCanExecuteChanged();
+        RefreshRowCommand.NotifyCanExecuteChanged();
         RefreshAllSourcesCommand.NotifyCanExecuteChanged();
     }
 
-    public ValueTask DisposeAsync()
+    protected override void OnLanguageChanged()
+    {
+        foreach (var source in Sources)
+        {
+            source.RaiseLocalizationChanged();
+        }
+    }
+
+    public override async ValueTask DisposeAsync()
     {
         Cancel();
         _operationCts?.Dispose();
         _operationCts = null;
-        return ValueTask.CompletedTask;
+        await base.DisposeAsync().ConfigureAwait(false);
     }
 }

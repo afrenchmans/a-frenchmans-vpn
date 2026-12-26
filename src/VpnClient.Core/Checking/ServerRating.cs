@@ -59,6 +59,12 @@ public sealed record ServerRatingOptions
     /// </summary>
     public int MaxServersToCheck { get; init; } = 16;
 
+    /// <summary>
+    /// Upper bound for the live probe pass of "Connect best". When it elapses the selector
+    /// falls back to cached history instead of keeping the connect request open for minutes.
+    /// </summary>
+    public TimeSpan LiveCheckBudget { get; init; } = TimeSpan.FromSeconds(90);
+
     public RatingWeights Weights { get; init; } = new();
 
     public void Validate()
@@ -111,6 +117,11 @@ public sealed record ServerRatingOptions
         if (MaxServersToCheck <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(MaxServersToCheck));
+        }
+
+        if (LiveCheckBudget <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(LiveCheckBudget));
         }
 
         if (MaxLatencyMs <= 0 || DownloadSpeedTargetKbps <= 0 || UploadSpeedTargetKbps <= 0)

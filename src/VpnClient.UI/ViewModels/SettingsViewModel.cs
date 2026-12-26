@@ -1,8 +1,8 @@
 using System.Collections.ObjectModel;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using VpnClient.Contracts;
 using VpnClient.UI.Services;
+using Wpf.Ui.Controls;
 
 namespace VpnClient.UI.ViewModels;
 
@@ -13,7 +13,7 @@ public sealed class ServiceHello
     public List<string> Capabilities { get; init; } = [];
 }
 
-public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
+public sealed class SettingsViewModel : ViewModelBase
 {
     private readonly IpcService _ipc;
     private readonly SettingsService _settings;
@@ -25,13 +25,14 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
     private readonly SourcesViewModel _sources;
     private readonly ProgramsViewModel _programs;
     private readonly LogsViewModel _logs;
+    private readonly IUpdateChecker _updateChecker;
     private readonly CancellationTokenSource _disposeCts = new();
 
     private bool _serviceOnline;
     private string _serviceDetail = string.Empty;
     private int _protocolVersion = Ipc.ProtocolVersion;
-    private string _statusMessage = string.Empty;
     private bool _isBusy;
+    private bool _isCheckingUpdates;
     private SettingsSnapshot? _snapshot;
     private bool _snapshotKillSwitch;
     private bool _snapshotAutostart;
@@ -49,7 +50,8 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
         ServersViewModel servers,
         SourcesViewModel sources,
         ProgramsViewModel programs,
-        LogsViewModel logs)
+        LogsViewModel logs,
+        IUpdateChecker? updateChecker = null)
     {
         _ipc = ipc;
         _settings = settings;
@@ -60,6 +62,7 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
         _sources = sources;
         _programs = programs;
         _logs = logs;
+        _updateChecker = updateChecker ?? new UpdateChecker();
 
         CheckServiceCommand = new AsyncRelayCommand(CheckServiceAsync, () => !IsBusy);
         ReloadRenderOptionsCommand = new AsyncRelayCommand(ReloadRenderOptionsAsync, () => !IsBusy);
@@ -68,8 +71,28 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
         CancelCommand = new AsyncRelayCommand(CancelAsync);
         ApplyRenderOptionsCommand = new AsyncRelayCommand(ApplyRenderOptionsAsync);
         RunConnectBestCommand = new AsyncRelayCommand(RunConnectBestAsync, () => !IsBusy);
+        CheckUpdatesCommand = new AsyncRelayCommand(CheckForUpdatesAsync, () => !IsCheckingUpdates);
+    }
 
-        _loc.LanguageChanged += (_, _) => OnPropertyChanged(string.Empty);
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1822", Justification = "MVVM binding property exposed for XAML consumers.")]
+    public string AppVersionText => AppVersion.Display;
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1822", Justification = "MVVM binding property exposed for XAML consumers.")]
+    public string RepositoryUrl => UpdateChecker.RepositoryUrl;
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1822", Justification = "MVVM binding property exposed for XAML consumers.")]
+    public string ReleasesUrl => UpdateChecker.ReleasesUrl;
+
+    public bool IsCheckingUpdates
+    {
+        get => _isCheckingUpdates;
+        private set
+        {
+            if (SetProperty(ref _isCheckingUpdates, value))
+            {
+                CheckUpdatesCommand.NotifyCanExecuteChanged();
+            }
+        }
     }
 
     public ObservableCollection<string> Languages { get; } =
@@ -110,6 +133,8 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
     public IAsyncRelayCommand ApplyRenderOptionsCommand { get; }
 
     public IAsyncRelayCommand RunConnectBestCommand { get; }
+
+    public IAsyncRelayCommand CheckUpdatesCommand { get; }
 
     public string Language
     {
@@ -173,11 +198,11 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
                 _autostart.SetEnabled(value);
                 _settings.Current.Autostart = value;
                 _ = _settings.SaveAsync();
-                StatusMessage = string.Empty;
+                ClearStatus();
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or InvalidOperationException or System.Security.SecurityException)
             {
-                StatusMessage = _loc.T("OperationFailed") + " " + (IpcService.Sanitize(ex.Message) ?? string.Empty);
+                SetStatus(_loc.T("OperationFailed") + " " + (IpcService.Sanitize(ex.Message) ?? string.Empty), InfoBarSeverity.Error);
             }
 
             OnPropertyChanged();
@@ -224,12 +249,6 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
     }
 
     public ObservableCollection<string> Capabilities { get; } = [];
-
-    public string StatusMessage
-    {
-        get => _statusMessage;
-        private set => SetProperty(ref _statusMessage, IpcService.Sanitize(value) ?? string.Empty);
-    }
 
     public bool IsBusy
     {
@@ -279,16 +298,16 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
             await _ipc.SendAsync(IpcCommands.SetKillSwitch, new KillSwitchRequest { Enabled = enabled }, cancellationToken).ConfigureAwait(true);
             _settings.Current.KillSwitchRequested = enabled;
             await _settings.SaveAsync(cancellationToken).ConfigureAwait(true);
-            StatusMessage = string.Empty;
+            ClearStatus();
         }
         catch (OperationCanceledException)
         {
-            StatusMessage = _loc.T("OperationCanceled");
+            SetStatus(_loc.T("OperationCanceled"), InfoBarSeverity.Warning);
         }
         catch (Exception ex)
         {
             _settings.Current.KillSwitchRequested = !enabled;
-            StatusMessage = _loc.T("OperationFailed") + " " + (IpcService.Sanitize(ex.Message) ?? string.Empty);
+            SetStatus(_loc.T("OperationFailed") + " " + (IpcService.Sanitize(ex.Message) ?? string.Empty), InfoBarSeverity.Error);
         }
 
         OnPropertyChanged(nameof(KillSwitchRequested));
@@ -513,13 +532,13 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
                 : $"{_loc.T("ServiceOnline")}; {_loc.T(DashboardViewModel.StateKey(status.State))}";
             RebuildProfiles();
             RebuildConnectBestOptions();
-            StatusMessage = string.Empty;
+            ClearStatus();
         }
         catch (Exception ex)
         {
             ServiceOnline = false;
             ServiceDetail = _loc.T("ServiceOffline");
-            StatusMessage = _loc.T("NoService") + " " + (IpcService.Sanitize(ex.Message) ?? string.Empty);
+            SetStatus(_loc.T("NoService") + " " + (IpcService.Sanitize(ex.Message) ?? string.Empty), InfoBarSeverity.Error);
         }
         finally
         {
@@ -570,12 +589,12 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
                 },
                 cancellationToken).ConfigureAwait(true);
             await _settings.SaveAsync(cancellationToken).ConfigureAwait(true);
-            StatusMessage = string.Empty;
+            ClearStatus();
         }
         catch (Exception ex) when (ex is IpcException or OperationCanceledException or IOException or UnauthorizedAccessException or InvalidDataException)
         {
             // Опция может применяться только из конфигурации сервиса; не ломаем UI.
-            StatusMessage = IpcService.Sanitize(ex.Message) ?? _loc.T("RenderOptionsUnsupported");
+            SetStatus(IpcService.Sanitize(ex.Message) ?? _loc.T("RenderOptionsUnsupported"), InfoBarSeverity.Warning);
         }
     }
 
@@ -611,12 +630,12 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
                 SyncRuntimeFailover(state.Enabled);
             }
 
-            StatusMessage = string.Empty;
+            ClearStatus();
         }
         catch (Exception ex) when (ex is IpcException or OperationCanceledException or IOException or UnauthorizedAccessException or InvalidDataException)
         {
             SyncRuntimeFailover(!enabled);
-            StatusMessage = _loc.T("OperationFailed") + " " + (IpcService.Sanitize(ex.Message) ?? string.Empty);
+            SetStatus(_loc.T("OperationFailed") + " " + (IpcService.Sanitize(ex.Message) ?? string.Empty), InfoBarSeverity.Error);
         }
     }
 
@@ -640,14 +659,14 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            StatusMessage = IpcService.Sanitize(ex.Message) ?? _loc.T("OperationFailed");
+            SetStatus(IpcService.Sanitize(ex.Message) ?? _loc.T("OperationFailed"), InfoBarSeverity.Error);
         }
     }
 
     private async Task SaveAsync(CancellationToken cancellationToken = default)
     {
         await _settings.SaveAsync(cancellationToken).ConfigureAwait(true);
-        StatusMessage = string.Empty;
+        SetStatus(_loc.T("SettingsSaved"), InfoBarSeverity.Success);
     }
 
     private async Task CancelAsync(CancellationToken cancellationToken = default)
@@ -690,7 +709,7 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or InvalidOperationException or System.Security.SecurityException)
             {
-                StatusMessage = IpcService.Sanitize(ex.Message) ?? _loc.T("OperationFailed");
+                SetStatus(IpcService.Sanitize(ex.Message) ?? _loc.T("OperationFailed"), InfoBarSeverity.Error);
             }
 
             if (_programs.IsEnabled != _snapshotSplitTunnelingEnabled)
@@ -720,11 +739,54 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            StatusMessage = _loc.T("OperationCanceled");
+            SetStatus(_loc.T("OperationCanceled"), InfoBarSeverity.Warning);
         }
         catch (Exception ex)
         {
-            StatusMessage = _loc.T("OperationFailed") + " " + (IpcService.Sanitize(ex.Message) ?? string.Empty);
+            SetStatus(_loc.T("OperationFailed") + " " + (IpcService.Sanitize(ex.Message) ?? string.Empty), InfoBarSeverity.Error);
+        }
+    }
+
+    private async Task CheckForUpdatesAsync(CancellationToken cancellationToken = default)
+    {
+        if (IsCheckingUpdates)
+        {
+            return;
+        }
+
+        IsCheckingUpdates = true;
+        SetStatus(_loc.T("CheckingUpdates"), InfoBarSeverity.Informational);
+        try
+        {
+            var result = await _updateChecker.CheckAsync(AppVersion.Release, cancellationToken).ConfigureAwait(true);
+            if (!result.Succeeded)
+            {
+                var message = string.IsNullOrWhiteSpace(result.Error)
+                    ? _loc.T("UpdateCheckUnavailable")
+                    : _loc.T("UpdateCheckFailed", result.Error);
+                SetStatus(message, InfoBarSeverity.Error);
+            }
+            else if (result.IsUpdateAvailable)
+            {
+                var latest = "v" + (result.LatestVersion ?? string.Empty);
+                SetStatus(_loc.T("UpdateAvailableFormat", latest, AppVersion.Display), InfoBarSeverity.Warning);
+            }
+            else
+            {
+                SetStatus(_loc.T("UpToDate", AppVersion.Display), InfoBarSeverity.Success);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            SetStatus(_loc.T("OperationCanceled"), InfoBarSeverity.Warning);
+        }
+        catch (Exception ex)
+        {
+            SetStatus(_loc.T("UpdateCheckFailed", IpcService.Sanitize(ex.Message) ?? _loc.T("UpdateCheckUnavailable")), InfoBarSeverity.Error);
+        }
+        finally
+        {
+            IsCheckingUpdates = false;
         }
     }
 
@@ -757,7 +819,7 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
         ConnectBestSources.Clear();
         foreach (var source in _sources.Sources)
         {
-            ConnectBestSources.Add(source);
+            ConnectBestSources.Add(source.Summary);
         }
     }
 
@@ -770,11 +832,11 @@ public sealed class SettingsViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    public ValueTask DisposeAsync()
+    public override async ValueTask DisposeAsync()
     {
         _disposeCts.Cancel();
         _disposeCts.Dispose();
-        return ValueTask.CompletedTask;
+        await base.DisposeAsync().ConfigureAwait(false);
     }
 }
 

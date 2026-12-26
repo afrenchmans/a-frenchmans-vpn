@@ -65,6 +65,41 @@ public sealed class HttpProxyCheckerTests
         Assert.False(result.IsHttp204);
         Assert.Equal(200, result.HttpStatus);
         Assert.Equal(CheckFailureKind.UnexpectedStatus, result.FailureKind);
+        Assert.Contains("HTTP 200", result.ErrorSanitized);
+        Assert.Contains("204", result.ErrorSanitized);
+    }
+
+    [Fact]
+    public async Task RefusedProxyReportsProxyUnavailable()
+    {
+        var port = GetFreePort();
+        var checker = new HttpProxyChecker();
+
+        var result = await checker.CheckHttp204Async(
+            new Uri("http://example.invalid/generate_204"),
+            new Uri($"http://127.0.0.1:{port}"),
+            TimeSpan.FromSeconds(5));
+
+        Assert.False(result.IsHttp204);
+        Assert.Equal(CheckFailureKind.ProxyUnavailable, result.FailureKind);
+        Assert.Contains("Proxy", result.ErrorSanitized);
+        Assert.Contains("refused", result.ErrorSanitized, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task RefusedDirectVerificationReportsRequestFailed()
+    {
+        var port = GetFreePort();
+        var checker = new HttpProxyChecker();
+
+        var result = await checker.CheckDirectHttp204Async(
+            new Uri($"http://127.0.0.1:{port}/generate_204"),
+            TimeSpan.FromSeconds(5));
+
+        Assert.False(result.IsHttp204);
+        Assert.Equal(CheckFailureKind.RequestFailed, result.FailureKind);
+        Assert.Contains("Verification endpoint", result.ErrorSanitized);
+        Assert.Contains("refused", result.ErrorSanitized, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

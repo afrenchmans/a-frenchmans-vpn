@@ -4,7 +4,8 @@
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:loc="clr-namespace:VpnClient.UI.Markup"
-        xmlns:views="clr-namespace:VpnClient.UI.Views"
+        xmlns:services="clr-namespace:VpnClient.UI.Services"
+        xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
         mc:Ignorable="d"
         Title="{loc:Loc AppTitle}"
         Icon="pack://application:,,,/Resources/vpn-logo.png"
@@ -13,15 +14,15 @@
         MinHeight="700" MinWidth="1040"
         Height="840" Width="1280"
         WindowStartupLocation="CenterScreen"
-        Closing="OnWindowClosing">
+        Closing="OnWindowClosing"
+        PreviewKeyDown="OnPreviewKeyDown">
     <Grid Background="{DynamicResource ApplicationBackgroundBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <Border Grid.Row="0" Padding="16,12" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+        <Border Grid.Row="0" Padding="16,10" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -29,19 +30,24 @@
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <Image Source="pack://application:,,,/Resources/vpn-logo.png"
-                           Width="40" Height="40" Margin="0,0,12,0"
+                           Width="36" Height="36" Margin="0,0,12,0"
                            VerticalAlignment="Center"
                            RenderOptions.BitmapScalingMode="HighQuality"
                            SnapsToDevicePixels="True"/>
                     <StackPanel VerticalAlignment="Center">
-                        <TextBlock FontSize="20" FontWeight="SemiBold" Text="{loc:Loc AppTitle}"/>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontSize="19" FontWeight="SemiBold" Text="{loc:Loc AppTitle}" VerticalAlignment="Center"/>
+                            <Border Style="{StaticResource ChipBorderStyle}" Margin="8,0,0,0">
+                                <TextBlock FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                           Text="{x:Static services:AppVersion.Display}"/>
+                            </Border>
+                        </StackPanel>
                         <TextBlock FontSize="12" Text="{loc:Loc AppTagline}"
                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                     </StackPanel>
                 </StackPanel>
-                <Border Grid.Column="1" VerticalAlignment="Center" CornerRadius="16" Padding="14,7"
-                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                        Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+                <Border Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource ChipBorderStyle}" CornerRadius="16" Padding="14,7">
                     <StackPanel Orientation="Horizontal">
                         <Ellipse Width="10" Height="10" VerticalAlignment="Center" Margin="0,0,8,0">
                             <Ellipse.Style>
@@ -76,36 +82,53 @@
             </Grid>
         </Border>
 
-        <TabControl Grid.Row="1" Margin="12,8,12,8">
-            <TabItem Header="{loc:Loc Dashboard}">
-                <views:DashboardView x:Name="DashboardSection"/>
-            </TabItem>
-            <TabItem Header="{loc:Loc Servers}">
-                <views:ServersView x:Name="ServersSection"/>
-            </TabItem>
-            <TabItem Header="{loc:Loc Programs}">
-                <views:ProgramsView x:Name="ProgramsSection"/>
-            </TabItem>
-            <TabItem Header="{loc:Loc Sources}">
-                <views:SourcesView x:Name="SourcesSection"/>
-            </TabItem>
-            <TabItem Header="{loc:Loc Settings}">
-                <views:SettingsView x:Name="SettingsSection"/>
-            </TabItem>
-            <TabItem Header="{loc:Loc Logs}">
-                <views:LogsView x:Name="LogsSection"/>
-            </TabItem>
-        </TabControl>
-
-        <Border Grid.Row="2" Padding="16,8" BorderThickness="0,1,0,0"
-                Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
-                BorderBrush="{DynamicResource SystemFillColorCautionBrush}">
-            <StackPanel>
-                <TextBlock FontWeight="SemiBold" FontSize="12" Text="{loc:Loc PrivacyWarningTitle}"
-                           Foreground="{DynamicResource SystemFillColorCautionBrush}"/>
-                <TextBlock FontSize="12" Text="{loc:Loc PrivacyWarning}" TextWrapping="Wrap"
-                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-            </StackPanel>
-        </Border>
+        <ui:NavigationView x:Name="Navigation" Grid.Row="1"
+                           PaneDisplayMode="Left"
+                           IsBackButtonVisible="Collapsed"
+                           IsPaneToggleVisible="True"
+                           OpenPaneLength="210"
+                           CompactPaneLength="52"
+                           IsPaneOpen="True"
+                           PaneTitle="{loc:Loc AppTitle}"
+                           HeaderVisibility="Collapsed"
+                           AlwaysShowHeader="False">
+            <ui:NavigationView.MenuItems>
+                <ui:NavigationViewItem x:Name="NavDashboard" Content="{loc:Loc Dashboard}" Tag="Dashboard" Click="OnNavItemClick" ToolTip="{loc:Loc Dashboard}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="Home24"/>
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+                <ui:NavigationViewItem x:Name="NavServers" Content="{loc:Loc Servers}" Tag="Servers" Click="OnNavItemClick" ToolTip="{loc:Loc Servers}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="Server24"/>
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+                <ui:NavigationViewItem x:Name="NavPrograms" Content="{loc:Loc Programs}" Tag="Programs" Click="OnNavItemClick" ToolTip="{loc:Loc Programs}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="Apps24"/>
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+                <ui:NavigationViewItem x:Name="NavSources" Content="{loc:Loc Sources}" Tag="Sources" Click="OnNavItemClick" ToolTip="{loc:Loc Sources}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="Globe24"/>
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+                <ui:NavigationViewItem x:Name="NavSettings" Content="{loc:Loc Settings}" Tag="Settings" Click="OnNavItemClick" ToolTip="{loc:Loc Settings}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="Settings24"/>
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+                <ui:NavigationViewItem x:Name="NavLogs" Content="{loc:Loc Logs}" Tag="Logs" Click="OnNavItemClick" ToolTip="{loc:Loc Logs}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="Document24"/>
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+            </ui:NavigationView.MenuItems>
+            <ui:NavigationView.PaneFooter>
+                <TextBlock Text="{loc:Loc Hotkeys}" Margin="14,8" FontSize="11"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                           ToolTip="{loc:Loc HotkeysDescription}"/>
+            </ui:NavigationView.PaneFooter>
+        </ui:NavigationView>
     </Grid>
 </Window>

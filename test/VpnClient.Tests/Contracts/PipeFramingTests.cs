@@ -48,6 +48,29 @@ public sealed class PipeFramingTests
     }
 
     [Fact]
+    public async Task RoundTripsServerListSizedPayloadAboveSixteenMegabytes()
+    {
+        // The live pool produces a ListServers response above the old 16 MB frame cap.
+        var payload = new string('x', 17 * 1024 * 1024);
+        var response = new IpcResponse
+        {
+            Id = "huge",
+            Ok = true,
+            Payload = JsonSerializer.SerializeToElement(payload),
+        };
+        await using var stream = new MemoryStream();
+        await PipeFraming.WriteMessageAsync(stream, response);
+        Assert.True(stream.Length > 16 * 1024 * 1024);
+        stream.Position = 0;
+
+        var read = await PipeFraming.ReadMessageAsync<IpcResponse>(stream);
+
+        Assert.NotNull(read);
+        Assert.Equal("huge", read.Id);
+        Assert.Equal(payload.Length, read.Payload?.GetString()?.Length);
+    }
+
+    [Fact]
     public async Task PartialLengthAndPayloadFailClosed()
     {
         await using var partialLength = new MemoryStream([1, 0]);

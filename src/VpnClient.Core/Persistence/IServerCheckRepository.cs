@@ -12,6 +12,11 @@ public interface IServerCheckRepository
 
     Task<IReadOnlyList<CheckResult>> GetRecentResultsAsync(string serverId, int limit = 50, CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyDictionary<string, IReadOnlyList<CheckResult>>> GetRecentResultsForServersAsync(
+        IReadOnlyCollection<string> serverIds,
+        int limit = 50,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<CheckResult>> GetLatestResultsAsync(CancellationToken cancellationToken = default);
 
     Task<int> PruneHistoryAsync(DateTimeOffset olderThan, CancellationToken cancellationToken = default);

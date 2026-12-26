@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 
 namespace VpnClient.Core.Checking;
@@ -60,7 +61,7 @@ public sealed class HttpProxyChecker : IProxyHttpChecker
                 FirstByteMs = firstByteMs,
                 HttpStatus = status,
                 FailureKind = isHttp204 ? CheckFailureKind.None : CheckFailureKind.UnexpectedStatus,
-                ErrorSanitized = isHttp204 ? null : "Verification endpoint did not return HTTP 204.",
+                ErrorSanitized = isHttp204 ? null : $"Verification returned HTTP {status}, expected HTTP 204.",
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -73,10 +74,21 @@ public sealed class HttpProxyChecker : IProxyHttpChecker
         }
         catch (HttpRequestException ex)
         {
+            var failure = DescribeRequestFailure(ex, useProxy);
             return new ProxyHttpCheckResult
             {
-                FailureKind = IsTlsError(ex) ? CheckFailureKind.Tls : CheckFailureKind.ProxyUnavailable,
-                ErrorSanitized = IsTlsError(ex) ? "TLS negotiation failed." : "HTTP request through proxy failed.",
+                FailureKind = failure.Kind,
+                ErrorSanitized = failure.Message,
+            };
+        }
+        catch (IOException)
+        {
+            return new ProxyHttpCheckResult
+            {
+                FailureKind = useProxy ? CheckFailureKind.ProxyUnavailable : CheckFailureKind.RequestFailed,
+                ErrorSanitized = useProxy
+                    ? "Proxy connection was interrupted."
+                    : "Verification connection was interrupted.",
             };
         }
         catch (UriFormatException)
@@ -264,6 +276,58 @@ public sealed class HttpProxyChecker : IProxyHttpChecker
         }
 
         return exception.HttpRequestError == HttpRequestError.SecureConnectionError;
+    }
+
+    private static (CheckFailureKind Kind, string Message) DescribeRequestFailure(HttpRequestException exception, bool useProxy)
+    {
+        if (IsTlsError(exception))
+        {
+            return (CheckFailureKind.Tls, "TLS negotiation failed.");
+        }
+
+        if (exception.HttpRequestError == HttpRequestError.ProxyTunnelError)
+        {
+            return (CheckFailureKind.ProxyUnavailable, "Proxy tunnel request failed.");
+        }
+
+        if (exception.HttpRequestError == HttpRequestError.NameResolutionError)
+        {
+            return (CheckFailureKind.Dns, useProxy
+                ? "Proxy host name could not be resolved."
+                : "Verification host name could not be resolved.");
+        }
+
+        if (exception.HttpRequestError == HttpRequestError.ConnectionError)
+        {
+            var socketError = (exception.InnerException as SocketException)?.SocketErrorCode;
+            if (socketError == SocketError.TimedOut)
+            {
+                return (CheckFailureKind.Timeout, useProxy
+                    ? "Proxy connection timed out."
+                    : "Verification endpoint connection timed out.");
+            }
+
+            var prefix = useProxy ? "Proxy" : "Verification endpoint";
+            var message = socketError switch
+            {
+                SocketError.ConnectionRefused => prefix + " connection refused.",
+                SocketError.ConnectionReset or SocketError.ConnectionAborted => prefix + " connection was reset.",
+                _ => prefix + " connection failed.",
+            };
+            return (useProxy ? CheckFailureKind.ProxyUnavailable : CheckFailureKind.RequestFailed, message);
+        }
+
+        if (exception.HttpRequestError is HttpRequestError.HttpProtocolError
+            or HttpRequestError.InvalidResponse
+            or HttpRequestError.ResponseEnded
+            or HttpRequestError.VersionNegotiationError)
+        {
+            return (CheckFailureKind.RequestFailed, "Verification endpoint returned an invalid HTTP response.");
+        }
+
+        return useProxy
+            ? (CheckFailureKind.ProxyUnavailable, $"HTTP request through proxy failed ({exception.HttpRequestError}).")
+            : (CheckFailureKind.RequestFailed, $"HTTP verification request failed ({exception.HttpRequestError}).");
     }
 
     private static void ValidateProxyUri(Uri? proxyUri)

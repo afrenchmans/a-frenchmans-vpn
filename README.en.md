@@ -6,7 +6,7 @@
   **Open-source VPN client for Windows 10/11 built on sing-box, WPF, and a Windows service**
 
   [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-  [![Release](https://img.shields.io/badge/release-v1.0.12-brightgreen.svg)](https://github.com/afrenchmans/a-frenchmans-vpn/releases/latest)
+  [![Release](https://img.shields.io/badge/release-v1.0.13-brightgreen.svg)](https://github.com/afrenchmans/a-frenchmans-vpn/releases/latest)
   ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4.svg)
   ![.NET](https://img.shields.io/badge/.NET-8.0-512BD4.svg)
 
@@ -33,17 +33,22 @@ The app has no telemetry or analytics, the UI runs without administrator rights,
 - **Custom subscription sources** with configurable auto-update interval (minimum 60 minutes).
 - **Subscription formats:** plain text, Base64, JSON, WireGuard.
 - **Server checks:** L1/L2 levels. Background and bulk reachability checks (HTTP 204 probe through a temporary sing-box, no speed measurement) and interactive quality checks (default 3 HTTP probes with a strict-majority quorum, median latency, jitter, download speed up to 512 KiB via `speed.cloudflare.com`, reusing measurements for 12 hours, configurable or disabled in `Vpn:Checks`). TCP diagnostics run only for TCP protocols; for WireGuard (UDP), success is determined by the proxied `204` probe. Check history, statuses, and risk badges (public, slow, unstable, failed check).
-- **Automatic server checking:** background L1 batches (default 8 servers, 2 s delay, up to 128 checks per cycle) without speed measurement; working servers are rechecked every 30 minutes and failing servers every 120 minutes.
+- **Automatic server checking:** background L1 batches (default 8 servers, 2 s delay, up to 128 checks per cycle) without speed measurement; runs while the tunnel is connected too (pauses only during `Connecting`/`Reconnecting`). Priority: never-checked → working → failing; working servers are rechecked every 30 minutes and failing servers every 120 minutes. Each finished batch is pushed to the UI immediately, so the list re-sorts live: working servers rise, failing servers sink to the bottom.
 - **Data maintenance:** daily cleanup of check history older than 30 days and source servers not seen for 14 days; favorites and manual servers are kept.
 - **Connection modes:** TUN (sing-box + Wintun) and Windows system proxy.
 - **Connect Best:** picks the best server whose latest check succeeded, weighing check freshness, confidence, latency, stability, and speed; fresh working servers take priority over stale ones (stale data is used only as a fallback), and working servers come first in failover order.
-- **Health monitoring and failover:** periodic HTTP 204 probe through the loopback verification inbound, automatic reconnect after consecutive failures, ordered failover across servers.
+- **Fallback when the selected server fails:** manual selection stays authoritative while the server works. If it fails real connection verification, the service picks candidates from fresh working servers (preferring the same country, protocol, and recency), live-probes them with HTTP 204, and connects to the first confirmed one within bounded attempt and time budgets.
+- **Health monitoring and failover:** periodic HTTP 204 probe through the loopback verification inbound, automatic reconnect after consecutive failures, ordered failover across servers and the live-verified candidate pool.
 - **Kill Switch:** application-owned WFP filters and sublayer; cleanup removes only FrenchmansVpn objects.
-- **Service/UI isolation:** service runs as `LocalSystem`; the UI needs no admin rights; named-pipe IPC uses a restricted ACL, client SID verification, and protocol version checks.
+- **Service/UI isolation:** service runs as `LocalSystem`; the UI needs no admin rights; named-pipe IPC uses a restricted ACL, client SID verification, and protocol version checks. The message limit is 64 MiB, the server list has a dedicated 2-minute timeout, and timeouts surface as a localized message instead of a protocol error.
 - **Core integrity:** pinned SHA-256 for sing-box archives and extracted binaries, Authenticode validation for Wintun at build time, runtime SHA-256 check before starting sing-box.
 - **Split tunneling:** profiles (including a Banks direct profile), `.exe` rules, helper processes, installed and packaged (UWP/MSIX) apps, domains/suffixes/keywords/regex, IP/CIDR, LAN bypass.
 - **Interface:** Russian/English/French/German without restart, System/Light/Dark themes, tray icon with state badge, close to tray, per-user autostart, sanitized log export.
-- **No telemetry, no analytics, no automatic update checks.**
+- **Dashboard:** quick server picker (up to 100 favorites, working servers, and lowest-ping servers), selected-server card, active split-tunneling profile, 60-second speed chart, hotkeys `Ctrl+1…6` for sections and `Enter` to connect.
+- **Servers:** country flags, search, filters by status/protocol/country/source, sorting and grouping, details pane with check history, Add Server / WireGuard dialog; the default order puts working servers first, unchecked next, and failing servers at the bottom.
+- **Logs:** search and level filter (info, warning, error, debug), copy filtered or all lines with secret sanitization.
+- **About:** installed version, repository and release links, manual update check via GitHub Releases API (button only, no background polling).
+- **No telemetry, no analytics, no automatic update checks** (manual check only from Settings).
 
 ## Installation
 
@@ -51,13 +56,13 @@ Installers are published in **[Releases](https://github.com/afrenchmans/a-french
 
 | File | Description |
 |---|---|
-| `FrenchmansVpn-1.0.12-win-x64.msi` | Windows 10/11 x64 installer (self-contained, no separate .NET install needed) |
-| `FrenchmansVpn-1.0.12-win-x64.msi.sha256` | SHA-256 checksum |
+| `FrenchmansVpn-1.0.13-win-x64.msi` | Windows 10/11 x64 installer (self-contained, no separate .NET install needed) |
+| `FrenchmansVpn-1.0.13-win-x64.msi.sha256` | SHA-256 checksum |
 
 ```powershell
-Get-FileHash .\FrenchmansVpn-1.0.12-win-x64.msi -Algorithm SHA256
-Get-Content .\FrenchmansVpn-1.0.12-win-x64.msi.sha256
-msiexec.exe /i .\FrenchmansVpn-1.0.12-win-x64.msi
+Get-FileHash .\FrenchmansVpn-1.0.13-win-x64.msi -Algorithm SHA256
+Get-Content .\FrenchmansVpn-1.0.13-win-x64.msi.sha256
+msiexec.exe /i .\FrenchmansVpn-1.0.13-win-x64.msi
 ```
 
 > [!NOTE]
@@ -65,7 +70,7 @@ msiexec.exe /i .\FrenchmansVpn-1.0.12-win-x64.msi
 >
 > The service is installed as **FrenchmansVpn Service** (service name `VpnClient.Service`), starts automatically, and runs as `LocalSystem`. The UI executable is `FrenchmansVpn.exe`; the service name and paths (`VpnClient.Service`, `C:\Program Files\VpnClient`, `%ProgramData%\VpnClient`) are kept for upgrade and data-path compatibility.
 
-Uninstall with `msiexec.exe /x .\FrenchmansVpn-1.0.12-win-x64.msi`. Uninstall removes the app's own WFP filters and performs cleanup, but leaves `%ProgramData%\VpnClient` (database, logs, recovery data) in place; delete it manually if desired.
+Uninstall with `msiexec.exe /x .\FrenchmansVpn-1.0.13-win-x64.msi`. Uninstall removes the app's own WFP filters and performs cleanup, but leaves `%ProgramData%\VpnClient` (database, logs, recovery data) in place; delete it manually if desired.
 
 ## Building from source
 
@@ -80,7 +85,7 @@ dotnet format VpnClient.sln --verify-no-changes
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
     -File .\installer\Build-Installer.ps1 `
     -Architecture win-x64 `
-    -Version 1.0.12 `
+    -Version 1.0.13 `
     -OutputDirectory artifacts\installer
 ```
 
@@ -98,15 +103,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
 | `test/VpnClient.Stage6.Tests` | Service and UI tests (IPC, health/failover, autostart, localization, settings, recovery) |
 | `installer/` | WiX MSI package, build script, third-party notices |
 
-**150 unit tests** (100 + 50). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
+**247 unit tests** (141 + 106). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
 
 ## Privacy
 
-- No telemetry, no analytics, no automatic update checks.
+- No telemetry, no analytics, no automatic update checks; the update check runs only when you click the button in Settings → About.
 - UI settings: `%LocalAppData%\VpnClient\ui-settings.json`.
 - Service data: `%ProgramData%\VpnClient` (`vpnclient.db`, logs, recovery/runtime/kill-switch state).
 - Server secrets are protected with DPAPI; logs and exported logs are sanitized.
-- Network requests go to the subscription sources you enable, the VPN servers being checked/used, HTTP check targets (`Vpn:VerificationUrl`, default `https://www.gstatic.com/generate_204`), and, when speed measurement is enabled, the configured speed URLs (default `speed.cloudflare.com`; upload is disabled by default). The MSI build additionally downloads official sing-box and Wintun releases.
+- Network requests go to the subscription sources you enable, the VPN servers being checked/used, HTTP check targets (`Vpn:VerificationUrl`, default `https://www.gstatic.com/generate_204`), DoH providers through the tunnel (default Cloudflare, Google, and Quad9), and, when speed measurement is enabled, the configured speed URLs (default `speed.cloudflare.com`; upload is disabled by default). A manual update check contacts the GitHub Releases API (`api.github.com`). The MSI build additionally downloads official sing-box and Wintun releases.
 - Public sources and public servers are operated by third parties under their own policies.
 
 See [docs/PRIVACY.md](docs/PRIVACY.md).

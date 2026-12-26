@@ -2,12 +2,14 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using VpnClient.Contracts;
 using VpnClient.Core.Checking;
+using VpnClient.UI.Services;
 
 namespace VpnClient.UI.ViewModels;
 
 public sealed class ServerItemViewModel : ObservableObject
 {
     private bool _isFavorite;
+    private bool _isActive;
     private int? _latencyMs;
     private DateTimeOffset? _lastCheckedAt;
     private DateTimeOffset? _lastSuccessAt;
@@ -38,6 +40,13 @@ public sealed class ServerItemViewModel : ObservableObject
     {
         get => _isFavorite;
         set => SetProperty(ref _isFavorite, value);
+    }
+
+    /// <summary>Сервер выбран активным для подключения.</summary>
+    public bool IsActive
+    {
+        get => _isActive;
+        set => SetProperty(ref _isActive, value);
     }
 
     public int? LatencyMs
@@ -82,6 +91,22 @@ public sealed class ServerItemViewModel : ObservableObject
         private set => SetProperty(ref _jitterMs, value);
     }
 
+    public string CountryCode => CountryFlags.ResolveCountryCode(Country, DisplayName);
+
+    public string Flag => CountryFlags.GetFlag(CountryCode.Length == 2 ? CountryCode : Country);
+
+    public string CountryDisplay => CountryFlags.GetDisplayText(Country, DisplayName);
+
+    public string CountryGroup => CountryDisplay;
+
+    public string SourceDisplay => string.IsNullOrWhiteSpace(Source) ? "—" : Source!;
+
+    public string SourceGroup => string.IsNullOrWhiteSpace(Source) ? "—" : Source!;
+
+    public string Endpoint => Port > 0 ? $"{Host}:{Port}" : Host;
+
+    public bool HasHistory => History.Count > 0;
+
     public bool IsWorking => LastCheckedAt is not null
         && LastSuccessAt is not null
         && LastSuccessAt.Value >= LastCheckedAt.Value;
@@ -103,17 +128,28 @@ public sealed class ServerItemViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// Sort tier for the default list order: working servers first, never-checked servers next
+    /// and servers whose latest check failed at the very bottom of the list.
+    /// </summary>
+    public static int DisplayTier(ServerItemViewModel server)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        return server.IsWorking ? 0 : server.IsFailed ? 2 : 1;
+    }
+
     public static IOrderedEnumerable<ServerItemViewModel> OrderForDisplay(IEnumerable<ServerItemViewModel> servers)
     {
         ArgumentNullException.ThrowIfNull(servers);
         return servers
-            .OrderByDescending(static server => server.IsWorking)
+            .OrderBy(DisplayTier)
             .ThenByDescending(static server => server.IsFavorite)
             .ThenBy(static server => server.LatencyMs ?? int.MaxValue)
-            .ThenBy(static server => server.DisplayName, StringComparer.OrdinalIgnoreCase);
+            .ThenBy(static server => server.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(static server => server.Id, StringComparer.Ordinal);
     }
 
-    public string PingText => LatencyMs is null
+    public string PingText => !IsWorking || LatencyMs is null
         ? "—"
         : JitterMs is null
             ? $"{LatencyMs} ms"
@@ -123,7 +159,7 @@ public sealed class ServerItemViewModel : ObservableObject
     {
         get
         {
-            if (DownloadKbps is null && UploadKbps is null)
+            if (!IsWorking || (DownloadKbps is null && UploadKbps is null))
             {
                 return "—";
             }
@@ -173,14 +209,17 @@ public sealed class ServerItemViewModel : ObservableObject
                 badges.Add(loc.T("RiskCheckFailed"));
             }
 
-            if (LatencyMs is > 300)
+            if (IsWorking)
             {
-                badges.Add(loc.T("RiskSlow"));
-            }
+                if (LatencyMs is > 300)
+                {
+                    badges.Add(loc.T("RiskSlow"));
+                }
 
-            if (JitterMs is > 150)
-            {
-                badges.Add(loc.T("RiskUnstable"));
+                if (JitterMs is > 150)
+                {
+                    badges.Add(loc.T("RiskUnstable"));
+                }
             }
 
             if (string.IsNullOrWhiteSpace(Source))
@@ -207,6 +246,7 @@ public sealed class ServerItemViewModel : ObservableObject
 
     public static ServerItemViewModel FromSummary(ServerSummary summary, ServerItemViewModel? previous = null)
     {
+        ArgumentNullException.ThrowIfNull(summary);
         var item = new ServerItemViewModel
         {
             Id = summary.Id,
@@ -221,41 +261,64 @@ public sealed class ServerItemViewModel : ObservableObject
         };
         var summaryCheckedAt = summary.LastCheckedAt;
         var previousCheckedAt = previous?._lastCheckedAt;
-        if (previous is not null && previousCheckedAt is not null && (summaryCheckedAt is null || summaryCheckedAt < previousCheckedAt))
+        var previousIsNewer = previous is not null
+            && previousCheckedAt is not null
+            && (summaryCheckedAt is null || previousCheckedAt > summaryCheckedAt);
+        var summaryIsNewer = !previousIsNewer
+            && summaryCheckedAt is not null
+            && (previousCheckedAt is null || summaryCheckedAt > previousCheckedAt);
+
+        if (previousIsNewer)
         {
             // The in-memory item already has a newer check result than this summary.
-            item._latencyMs = previous._latencyMs ?? summary.LatencyMs;
-            item._lastCheckedAt = previous._lastCheckedAt;
-            item._lastSuccessAt = previous._lastSuccessAt ?? summary.LastSuccessAt;
-            item._lastError = previous._lastError ?? summary.LastError;
-            item._downloadKbps = previous._downloadKbps ?? summary.DownloadKbps;
-            item._uploadKbps = previous._uploadKbps ?? summary.UploadKbps;
-            item._jitterMs = previous._jitterMs ?? summary.JitterMs;
+            item._latencyMs = previous!._latencyMs;
+            item._lastCheckedAt = previous!._lastCheckedAt;
+            item._lastSuccessAt = previous!._lastSuccessAt;
+            item._lastError = previous!._lastError;
+            item._downloadKbps = previous!._downloadKbps;
+            item._uploadKbps = previous!._uploadKbps;
+            item._jitterMs = previous!._jitterMs;
         }
-        else if (previous is not null && summaryCheckedAt is not null && previousCheckedAt is not null && summaryCheckedAt > previousCheckedAt)
+        else if (summaryIsNewer)
         {
-            // The summary reflects a newer check, so clear metrics that are absent in the new result.
-            // A successful L1 reachability check does not measure speed/jitter, so keep the last
-            // L2 quality values instead of blanking the columns after every background cycle.
-            var latestSucceeded = summary.LastSuccessAt == summaryCheckedAt;
-            item._latencyMs = summary.LatencyMs;
+            var summarySucceeded = summary.LastSuccessAt is not null
+                && summary.LastSuccessAt.Value >= summaryCheckedAt!.Value;
             item._lastCheckedAt = summaryCheckedAt;
             item._lastSuccessAt = summary.LastSuccessAt;
             item._lastError = summary.LastError;
-            item._downloadKbps = summary.DownloadKbps ?? (latestSucceeded ? previous._downloadKbps : null);
-            item._uploadKbps = summary.UploadKbps ?? (latestSucceeded ? previous._uploadKbps : null);
-            item._jitterMs = summary.JitterMs ?? (latestSucceeded ? previous._jitterMs : null);
+            if (summarySucceeded)
+            {
+                // A successful L1 reachability check does not measure speed/jitter, so keep the last
+                // L2 quality values instead of blanking the columns after every background cycle.
+                item._latencyMs = summary.LatencyMs;
+                item._downloadKbps = summary.DownloadKbps ?? previous?._downloadKbps;
+                item._uploadKbps = summary.UploadKbps ?? previous?._uploadKbps;
+                item._jitterMs = summary.JitterMs ?? previous?._jitterMs;
+            }
         }
         else
         {
-            item._latencyMs = summary.LatencyMs ?? previous?._latencyMs;
+            // Same check timestamp (or no check timestamps): merge, preferring summary values.
+            var previousWorking = previous?.IsWorking == true;
+            item._latencyMs = summary.LatencyMs ?? (previousWorking ? previous!._latencyMs : null);
             item._lastCheckedAt = summaryCheckedAt ?? previous?._lastCheckedAt;
             item._lastSuccessAt = summary.LastSuccessAt ?? previous?._lastSuccessAt;
             item._lastError = summary.LastError ?? previous?._lastError;
-            item._downloadKbps = summary.DownloadKbps ?? previous?._downloadKbps;
-            item._uploadKbps = summary.UploadKbps ?? previous?._uploadKbps;
-            item._jitterMs = summary.JitterMs ?? previous?._jitterMs;
+            item._downloadKbps = summary.DownloadKbps ?? (previousWorking ? previous!._downloadKbps : null);
+            item._uploadKbps = summary.UploadKbps ?? (previousWorking ? previous!._uploadKbps : null);
+            item._jitterMs = summary.JitterMs ?? (previousWorking ? previous!._jitterMs : null);
         }
+
+        // Defensive: never expose quality metrics for a state whose latest check did not succeed
+        // (covers legacy summaries and inconsistent persisted rows).
+        if (!item.IsWorking)
+        {
+            item._latencyMs = null;
+            item._downloadKbps = null;
+            item._uploadKbps = null;
+            item._jitterMs = null;
+        }
+
         if (previous is not null)
         {
             foreach (var result in previous.History.TakeLast(50))
@@ -269,32 +332,43 @@ public sealed class ServerItemViewModel : ObservableObject
 
     public void ApplyCheck(CheckResult result)
     {
-        LatencyMs = result.LatencyMs;
-        LastCheckedAt = result.CheckedAt;
-        if (result.Success)
+        ArgumentNullException.ThrowIfNull(result);
+        var normalized = result.WithoutMetricsOnFailure();
+        LatencyMs = normalized.LatencyMs;
+        LastCheckedAt = normalized.CheckedAt;
+        if (normalized.Success)
         {
-            LastSuccessAt = result.CheckedAt;
+            LastSuccessAt = normalized.CheckedAt;
         }
 
-        LastError = result.ErrorSanitized;
+        LastError = normalized.ErrorSanitized;
         // L1 reachability checks do not measure speed or jitter; keep the previous L2
         // measurements on success, but clear everything when the check failed.
-        if (!result.Success || result.DownloadKbps is not null)
+        if (!normalized.Success)
         {
-            DownloadKbps = result.DownloadKbps;
+            DownloadKbps = null;
+            UploadKbps = null;
+            JitterMs = null;
+        }
+        else
+        {
+            if (normalized.DownloadKbps is not null)
+            {
+                DownloadKbps = normalized.DownloadKbps;
+            }
+
+            if (normalized.UploadKbps is not null)
+            {
+                UploadKbps = normalized.UploadKbps;
+            }
+
+            if (normalized.JitterMs is not null)
+            {
+                JitterMs = normalized.JitterMs;
+            }
         }
 
-        if (!result.Success || result.UploadKbps is not null)
-        {
-            UploadKbps = result.UploadKbps;
-        }
-
-        if (!result.Success || result.JitterMs is not null)
-        {
-            JitterMs = result.JitterMs;
-        }
-
-        History.Add(result);
+        History.Add(normalized);
         while (History.Count > 50)
         {
             History.RemoveAt(0);
@@ -313,5 +387,6 @@ public sealed class ServerItemViewModel : ObservableObject
         OnPropertyChanged(nameof(ChecksText));
         OnPropertyChanged(nameof(RiskBadges));
         OnPropertyChanged(nameof(RiskBadgesText));
+        OnPropertyChanged(nameof(HasHistory));
     }
 }

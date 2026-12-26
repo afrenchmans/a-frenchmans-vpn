@@ -2,14 +2,15 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text.Json;
 using System.Windows;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using VpnClient.Contracts;
+using VpnClient.Core.Checking;
 using VpnClient.UI.Services;
+using Wpf.Ui.Controls;
 
 namespace VpnClient.UI.ViewModels;
 
-public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
+public sealed class DashboardViewModel : ViewModelBase
 {
     private readonly IpcService _ipc;
     private readonly ServersViewModel _servers;
@@ -19,8 +20,12 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
     private readonly TrayService _tray;
     private readonly LocalizationService _loc = LocalizationService.Instance;
 
-    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(120);
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan DisconnectTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan SpeedChartWindow = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan SpeedSampleInterval = TimeSpan.FromMilliseconds(900);
+    private static readonly TimeSpan ServersEventRefreshDelay = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan LocalServerUpdateWindow = TimeSpan.FromSeconds(6);
 
     private TunnelState _state = TunnelState.Disconnected;
     private VpnConnectionMode _mode = VpnConnectionMode.Tunnel;
@@ -34,9 +39,11 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
     private long _sessionUploadBytes;
     private DateTimeOffset? _connectedAt;
     private bool _killSwitch;
-    private string _statusMessage = string.Empty;
     private string? _errorCode;
     private bool _isBusy;
+    private ServerItemViewModel? _selectedServer;
+    private DateTimeOffset _lastSpeedSampleAt;
+    private bool _hasSpeedSamples;
     private bool _runtimeHealthSupported = true;
     private bool _runtimeHealthEnabled;
     private bool? _runtimeHealthHealthy;
@@ -48,6 +55,7 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
     private Task? _pollingTask;
     private EventPipeService? _events;
     private int _disconnectGeneration;
+    private bool _serversEventRefreshPending;
 
     public DashboardViewModel(
         IpcService ipc,
@@ -72,6 +80,8 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         CancelCommand = new RelayCommand(Cancel);
         RestoreWindowCommand = new RelayCommand(() => _tray.RestoreWindow());
         QuitCommand = new RelayCommand(() => _tray.Quit());
+        OpenServersCommand = new RelayCommand(() => NavigationRequested?.Invoke(this, AppSection.Servers));
+        OpenProfilesCommand = new RelayCommand(() => NavigationRequested?.Invoke(this, AppSection.Programs));
 
         _servers.ActiveServerRequested += (_, server) => SetActiveServer(server);
         _servers.ServersRefreshed += (_, _) => EnsureActiveServer();
@@ -79,6 +89,7 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         _mode = _settings.Current.ConnectionMode;
         _selectedServerId = _settings.Current.ActiveServerId ?? string.Empty;
         _servers.ConnectionMode = _mode;
+        _servers.ActiveServerId = _selectedServerId;
     }
 
     public IAsyncRelayCommand ConnectCommand { get; }
@@ -97,7 +108,34 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
 
     public IRelayCommand QuitCommand { get; }
 
+    public IRelayCommand OpenServersCommand { get; }
+
+    public IRelayCommand OpenProfilesCommand { get; }
+
     public ObservableCollection<VpnConnectionMode> ModeOptions { get; } = [VpnConnectionMode.Tunnel, VpnConnectionMode.SystemProxy];
+
+    /// <summary>Серверы для быстрого выбора на главной (обновляется при обновлении списка серверов).</summary>
+    public ObservableCollection<ServerItemViewModel> AvailableServers { get; } = [];
+
+    /// <summary>Выбранный на главной сервер; синхронизирован с SelectedServerId.</summary>
+    public ServerItemViewModel? SelectedServer
+    {
+        get => _selectedServer;
+        set
+        {
+            if (SetProperty(ref _selectedServer, value) && value is not null)
+            {
+                SelectedServerId = value.Id;
+            }
+        }
+    }
+
+    /// <summary>Замеры скорости для мини-графика за последние 60 секунд.</summary>
+    public ObservableCollection<SpeedPoint> SpeedSamples { get; } = [];
+
+    public bool HasSpeedSamples => _hasSpeedSamples;
+
+    public bool NoSpeedSamples => !_hasSpeedSamples;
 
     public TunnelState State
     {
@@ -157,14 +195,13 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
                 _ = _settings.SaveAsync();
             }
 
-            var server = _servers.Servers.FirstOrDefault(candidate => string.Equals(candidate.Id, normalized, StringComparison.OrdinalIgnoreCase));
-            if (server is not null && !ReferenceEquals(_servers.SelectedServer, server))
-            {
-                _servers.SelectedServer = server;
-            }
-
+            // SelectedServerId — это активный (подключаемый) сервер, а не строка, выбранная
+            // пользователем в списке вкладки «Серверы». Не перетираем выбор в списке.
+            _servers.ActiveServerId = normalized;
+            SyncSelectedServerFromId();
             OnPropertyChanged(nameof(ActiveServerName));
             OnPropertyChanged(nameof(DisplayServerName));
+            OnPropertyChanged(nameof(ActiveServerFlag));
             ConnectCommand.NotifyCanExecuteChanged();
             ReconnectCommand.NotifyCanExecuteChanged();
         }
@@ -192,6 +229,15 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
     }
 
     public string DisplayServerName => string.IsNullOrWhiteSpace(CurrentServerName) ? ActiveServerName : CurrentServerName;
+
+    public string ActiveServerFlag
+    {
+        get
+        {
+            var server = _servers.Servers.FirstOrDefault(candidate => string.Equals(candidate.Id, SelectedServerId, StringComparison.OrdinalIgnoreCase));
+            return CountryFlags.GetFlag(server?.Country ?? Country);
+        }
+    }
 
     public string? Country
     {
@@ -302,12 +348,6 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    public string StatusMessage
-    {
-        get => _statusMessage;
-        private set => SetProperty(ref _statusMessage, IpcService.Sanitize(value) ?? string.Empty);
-    }
-
     public string? ErrorCode
     {
         get => _errorCode;
@@ -328,7 +368,7 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
 
     public void SetStatusMessage(string message)
     {
-        StatusMessage = message;
+        SetStatus(message, InfoBarSeverity.Error);
     }
 
     // Connect Best настройки (сохраняются локально per-user, режим передаётся в IPC).
@@ -395,6 +435,9 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
 
     public event EventHandler<string>? LogReceived;
 
+    /// <summary>Запрос перехода на другую вкладку из главной (например, «Все серверы»).</summary>
+    public event EventHandler<AppSection>? NavigationRequested;
+
     public static string StateKey(TunnelState state) => state switch
     {
         TunnelState.Disconnected => "StateDisconnected",
@@ -430,6 +473,7 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
 
     private void EnsureActiveServer()
     {
+        SyncAvailableServers();
         if (_servers.Servers.Count == 0)
         {
             return;
@@ -440,20 +484,120 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         if (active is not null)
         {
             SelectedServerId = active.Id;
-            if (!ReferenceEquals(_servers.SelectedServer, active))
-            {
-                _servers.SelectedServer = active;
-            }
+            _servers.ActiveServerId = active.Id;
         }
 
+        SyncSelectedServerFromId();
         OnPropertyChanged(nameof(ActiveServerName));
         OnPropertyChanged(nameof(DisplayServerName));
+        OnPropertyChanged(nameof(ActiveServerFlag));
+    }
+
+    /// <summary>Сколько серверов показывать в быстром выборе на главной (полный список — на странице «Серверы»).</summary>
+    public const int QuickServerLimit = 100;
+
+    private void SyncAvailableServers()
+    {
+        var selectedId = SelectedServerId;
+        var selected = _servers.Servers.FirstOrDefault(candidate => string.Equals(candidate.Id, selectedId, StringComparison.OrdinalIgnoreCase));
+
+        // Список серверов может содержать десятки тысяч записей: в ComboBox берём только избранные,
+        // рабочие и самые быстрые, иначе открытие выпадающего списка блокирует UI.
+        var quick = _servers.Servers
+            .OrderByDescending(static server => server.IsFavorite)
+            .ThenBy(static server => server.IsWorking ? 0 : server.IsFailed ? 2 : 1)
+            .ThenBy(static server => server.LatencyMs ?? int.MaxValue)
+            .ThenBy(static server => server.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .Take(QuickServerLimit)
+            .ToList();
+
+        if (selected is not null && !quick.Any(candidate => string.Equals(candidate.Id, selected.Id, StringComparison.OrdinalIgnoreCase)))
+        {
+            quick.Insert(0, selected);
+        }
+
+        AvailableServers.Clear();
+        foreach (var server in quick)
+        {
+            AvailableServers.Add(server);
+        }
+
+        if (!string.IsNullOrEmpty(selectedId))
+        {
+            SyncSelectedServerFromId();
+        }
+    }
+
+    private void SyncSelectedServerFromId()
+    {
+        var match = AvailableServers.FirstOrDefault(candidate => string.Equals(candidate.Id, SelectedServerId, StringComparison.OrdinalIgnoreCase))
+            ?? _servers.Servers.FirstOrDefault(candidate => string.Equals(candidate.Id, SelectedServerId, StringComparison.OrdinalIgnoreCase));
+        if (!ReferenceEquals(_selectedServer, match))
+        {
+            _selectedServer = match;
+            OnPropertyChanged(nameof(SelectedServer));
+        }
     }
 
     private void SetActiveServer(ServerItemViewModel server)
     {
         ArgumentNullException.ThrowIfNull(server);
         SelectedServerId = server.Id;
+    }
+
+    /// <summary>Уведомляет главную об изменении выбранного профиля раздельного туннелирования.</summary>
+    public void NotifyProfileChanged()
+    {
+        OnPropertyChanged(nameof(ProfileName));
+        OnPropertyChanged(nameof(ActiveProfileTitle));
+        OnPropertyChanged(nameof(ActiveProfileStatsText));
+        OnPropertyChanged(nameof(ActiveProfileStateText));
+        OnPropertyChanged(nameof(HasActiveProfile));
+    }
+
+    public string ActiveProfileTitle => string.IsNullOrWhiteSpace(ProfileName) ? _loc.T("ActiveProfileNone") : ProfileName!;
+
+    public bool HasActiveProfile => !string.IsNullOrWhiteSpace(ProfileName);
+
+    public string ActiveProfileStateText => _programs.IsEnabled ? _loc.T("SplitEnabled") : _loc.T("SplitDisabled");
+
+    public string ActiveProfileStatsText => _programs.SelectedProfile is { } profile
+        ? _loc.T("ProfileStats", profile.Apps.Count, profile.Domains.Count, profile.IpCidrs.Count)
+        : _loc.T("ProfileStats", 0, 0, 0);
+
+    /// <summary>Добавляет замер скорости с троттлингом ~1 с и окном 60 с.</summary>
+    public void RecordSpeedSample(DateTimeOffset timestamp, double downloadKbps, double uploadKbps)
+    {
+        if (State != TunnelState.Connected)
+        {
+            return;
+        }
+
+        if (_hasSpeedSamples && timestamp - _lastSpeedSampleAt < SpeedSampleInterval)
+        {
+            return;
+        }
+
+        _lastSpeedSampleAt = timestamp;
+        _hasSpeedSamples = true;
+        SpeedSamples.Add(new SpeedPoint(timestamp, downloadKbps, uploadKbps));
+        var cutoff = timestamp - SpeedChartWindow;
+        while (SpeedSamples.Count > 1 && SpeedSamples[0].Timestamp < cutoff)
+        {
+            SpeedSamples.RemoveAt(0);
+        }
+
+        OnPropertyChanged(nameof(HasSpeedSamples));
+        OnPropertyChanged(nameof(NoSpeedSamples));
+    }
+
+    public void ClearSpeedSamples()
+    {
+        SpeedSamples.Clear();
+        _hasSpeedSamples = false;
+        _lastSpeedSampleAt = default;
+        OnPropertyChanged(nameof(HasSpeedSamples));
+        OnPropertyChanged(nameof(NoSpeedSamples));
     }
 
     public async Task RefreshAllAsync(CancellationToken cancellationToken = default)
@@ -473,12 +617,12 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
                 ApplyStatus(status);
             }
 
-            StatusMessage = string.Empty;
+            ClearStatus();
             ErrorCode = null;
         }
         catch (Exception ex)
         {
-            StatusMessage = _loc.T("NoService");
+            SetStatus(_loc.T("NoService"), InfoBarSeverity.Error);
             ErrorCode = ex is IpcException ipc ? ipc.ErrorCode : nameof(TunnelFailureKind.Internal);
             _ = ex;
         }
@@ -489,7 +633,7 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         var serverId = SelectedServerId;
         if (string.IsNullOrWhiteSpace(serverId))
         {
-            StatusMessage = _loc.T("ErrorServerNotFound");
+            SetStatus(_loc.T("ErrorServerNotFound"), InfoBarSeverity.Warning);
             return;
         }
 
@@ -538,7 +682,7 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         Interlocked.Increment(ref _disconnectGeneration);
         _operationCts?.Cancel();
         State = TunnelState.Disconnecting;
-        StatusMessage = string.Empty;
+        ClearStatus();
         ErrorCode = null;
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -554,10 +698,10 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
                 ApplyStatus(status);
             }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when ((ex is OperationCanceledException or TimeoutException) && !cancellationToken.IsCancellationRequested)
         {
             ErrorCode = nameof(TunnelFailureKind.Canceled);
-            StatusMessage = _loc.T("DisconnectPending");
+            SetStatus(_loc.T("DisconnectPending"), InfoBarSeverity.Warning);
         }
         catch (Exception ex)
         {
@@ -593,7 +737,7 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         var token = _operationCts.Token;
         var disconnectGeneration = Volatile.Read(ref _disconnectGeneration);
         IsBusy = true;
-        StatusMessage = string.Empty;
+        ClearStatus();
         ErrorCode = null;
         try
         {
@@ -603,8 +747,15 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         {
             if (Volatile.Read(ref _disconnectGeneration) == disconnectGeneration)
             {
-                StatusMessage = _loc.T("OperationCanceled");
+                SetStatus(_loc.T("OperationCanceled"), InfoBarSeverity.Warning);
                 ErrorCode = nameof(TunnelFailureKind.Canceled);
+            }
+        }
+        catch (TimeoutException)
+        {
+            if (Volatile.Read(ref _disconnectGeneration) == disconnectGeneration)
+            {
+                SetStatus(_loc.T("OperationTimedOut"), InfoBarSeverity.Warning);
             }
         }
         catch (Exception ex)
@@ -627,22 +778,27 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
             ErrorCode = ipc.ErrorCode;
             if (string.Equals(ipc.ErrorCode, nameof(TunnelFailureKind.Canceled), StringComparison.OrdinalIgnoreCase))
             {
-                StatusMessage = _loc.T("OperationCanceled");
+                SetStatus(_loc.T("OperationCanceled"), InfoBarSeverity.Warning);
                 return;
             }
 
-            StatusMessage = FriendlyError(ipc.ErrorCode, ipc.Message);
+            SetStatus(FriendlyError(ipc.ErrorCode, ipc.Message), InfoBarSeverity.Error);
         }
         else if (exception is OperationCanceledException)
         {
             ErrorCode = nameof(TunnelFailureKind.Canceled);
-            StatusMessage = _loc.T("OperationCanceled");
+            SetStatus(_loc.T("OperationCanceled"), InfoBarSeverity.Warning);
+            return;
+        }
+        else if (exception is TimeoutException)
+        {
+            SetStatus(_loc.T("OperationTimedOut"), InfoBarSeverity.Warning);
             return;
         }
         else
         {
             ErrorCode = nameof(TunnelFailureKind.Internal);
-            StatusMessage = _loc.T("OperationFailed") + " " + (IpcService.Sanitize(exception.Message) ?? string.Empty);
+            SetStatus(_loc.T("OperationFailed") + " " + (IpcService.Sanitize(exception.Message) ?? string.Empty), InfoBarSeverity.Error);
         }
     }
 
@@ -657,7 +813,20 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         }
 
         var previousState = State;
+        var previousConnectedAt = ConnectedAt;
         State = status.State;
+        if (status.State == TunnelState.Connected)
+        {
+            if (previousState != TunnelState.Connected || previousConnectedAt != status.ConnectedAt)
+            {
+                ClearSpeedSamples();
+            }
+        }
+        else if (HasSpeedSamples)
+        {
+            ClearSpeedSamples();
+        }
+
         if (_mode != status.Mode)
         {
             _mode = status.Mode;
@@ -669,7 +838,7 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
 
         CurrentServerName = status.ServerName ?? string.Empty;
         Country = status.Country;
-        PingMs = status.PingMs;
+        PingMs = status.State == TunnelState.Connected ? status.PingMs : null;
         DownloadKbps = status.DownloadKbps;
         UploadKbps = status.UploadKbps;
         SessionDownloadBytes = status.SessionDownloadBytes;
@@ -681,46 +850,52 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
             OnPropertyChanged(nameof(KillSwitch));
         }
 
+        if (status.State == TunnelState.Connected)
+        {
+            RecordSpeedSample(DateTimeOffset.UtcNow, DownloadKbps, UploadKbps);
+        }
+
         if (status.State == TunnelState.Failed)
         {
             ErrorCode = status.ErrorCode;
-            StatusMessage = FriendlyError(status.ErrorCode, status.ErrorMessage);
+            SetStatus(FriendlyError(status.ErrorCode, status.ErrorMessage), InfoBarSeverity.Error);
         }
         else if (status.State == TunnelState.Connected)
         {
             ErrorCode = null;
-            StatusMessage = string.Empty;
+            ClearStatus();
         }
         else if (status.State == TunnelState.Disconnected && previousState != TunnelState.Disconnected)
         {
             ErrorCode = null;
-            StatusMessage = string.Empty;
+            ClearStatus();
         }
 
         if (!string.IsNullOrWhiteSpace(status.ServerId)
             && !string.Equals(_selectedServerId, status.ServerId, StringComparison.OrdinalIgnoreCase))
         {
             _selectedServerId = status.ServerId;
+            _servers.ActiveServerId = status.ServerId;
             if (!string.Equals(_settings.Current.ActiveServerId, status.ServerId, StringComparison.OrdinalIgnoreCase))
             {
                 _settings.Current.ActiveServerId = status.ServerId;
                 _ = _settings.SaveAsync();
             }
 
-            var server = _servers.Servers.FirstOrDefault(candidate => string.Equals(candidate.Id, status.ServerId, StringComparison.OrdinalIgnoreCase));
-            if (server is not null)
-            {
-                _servers.SelectedServer = server;
-            }
-
+            SyncSelectedServerFromId();
             OnPropertyChanged(nameof(SelectedServerId));
             OnPropertyChanged(nameof(ActiveServerName));
             OnPropertyChanged(nameof(DisplayServerName));
+            OnPropertyChanged(nameof(ActiveServerFlag));
             ConnectCommand.NotifyCanExecuteChanged();
             ReconnectCommand.NotifyCanExecuteChanged();
         }
 
         OnPropertyChanged(nameof(ProfileName));
+        OnPropertyChanged(nameof(ActiveProfileTitle));
+        OnPropertyChanged(nameof(ActiveProfileStatsText));
+        OnPropertyChanged(nameof(ActiveProfileStateText));
+        OnPropertyChanged(nameof(HasActiveProfile));
         OnPropertyChanged(nameof(KillSwitch));
     }
 
@@ -744,6 +919,7 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         UploadKbps = status.UploadKbps;
         SessionDownloadBytes = status.SessionDownloadBytes;
         SessionUploadBytes = status.SessionUploadBytes;
+        RecordSpeedSample(DateTimeOffset.UtcNow, DownloadKbps, UploadKbps);
     }
 
     public string? ProfileName => _statusProfileName ?? _programs.SelectedProfile?.Name;
@@ -921,8 +1097,20 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
             }
             else if (ipcEvent.Type == IpcEvents.ServersUpdated)
             {
-                await _servers.RefreshAsync().ConfigureAwait(true);
+                // Не ждём полный ListServers здесь: событие читается последовательно, и
+                // многосекундный (13 с) запрос задержал бы все StatusChanged/Traffic события.
+                ScheduleServersRefreshFromEvent();
                 ServersUpdated?.Invoke(this, EventArgs.Empty);
+            }
+            else if (ipcEvent.Type == IpcEvents.ServersChecked)
+            {
+                // One finished auto-check batch: update the rows in place and re-sort them
+                // (failed servers sink to the bottom) without a full 34k-row IPC reload.
+                var results = ipcEvent.Payload.Deserialize<List<CheckResult>>(IpcService.SerializerOptions);
+                if (results is { Count: > 0 })
+                {
+                    _servers.ApplyBackgroundChecks(results);
+                }
             }
             else if (ipcEvent.Type == IpcEvents.SourceUpdated)
             {
@@ -939,10 +1127,10 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
                 if (!string.IsNullOrWhiteSpace(sanitized))
                 {
                     LogReceived?.Invoke(this, sanitized);
-                    StatusMessage = sanitized;
+                    SetStatus(sanitized, InfoBarSeverity.Warning);
                 }
 
-                await _servers.RefreshAsync().ConfigureAwait(true);
+                ScheduleServersRefreshFromEvent();
                 ServersUpdated?.Invoke(this, EventArgs.Empty);
             }
             else if (ipcEvent.Type == IpcEvents.Health)
@@ -960,7 +1148,7 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
                 var sanitized = ExtractSafeText(ipcEvent.Payload);
                 if (!string.IsNullOrWhiteSpace(sanitized))
                 {
-                    StatusMessage = sanitized;
+                    SetStatus(sanitized, InfoBarSeverity.Error);
                 }
             }
             else if (ipcEvent.Type == IpcEvents.Log)
@@ -975,6 +1163,45 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         catch (JsonException)
         {
             // Некорректное событие не должно ломать polling fallback.
+        }
+    }
+
+    private void ScheduleServersRefreshFromEvent()
+    {
+        if (_serversEventRefreshPending)
+        {
+            return;
+        }
+
+        _serversEventRefreshPending = true;
+        _ = RefreshServersFromEventAsync();
+    }
+
+    private async Task RefreshServersFromEventAsync()
+    {
+        try
+        {
+            // Событие сервиса приходит и после локальных действий (проверка, избранное,
+            // импорт). Даём локальному обновлению завершиться и не перетираем список
+            // повторным полным запросом, если он уже применён.
+            await Task.Delay(ServersEventRefreshDelay).ConfigureAwait(true);
+            if (_servers.IsBusy
+                || _servers.WasLocallyUpdatedRecently(LocalServerUpdateWindow)
+                || _servers.WasUserActiveRecently(TimeSpan.FromSeconds(8)))
+            {
+                return;
+            }
+
+            await _servers.RefreshFromBackgroundAsync().ConfigureAwait(true);
+        }
+        catch (Exception)
+        {
+            // Сбой фонового обновления не должен ронять приложение;
+            // ошибку покажет ручное обновление списка.
+        }
+        finally
+        {
+            _serversEventRefreshPending = false;
         }
     }
 
@@ -1104,7 +1331,12 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
         _operationCts?.Cancel();
     }
 
-    public async ValueTask DisposeAsync()
+    protected override void OnLanguageChanged()
+    {
+        NotifyProfileChanged();
+    }
+
+    public override async ValueTask DisposeAsync()
     {
         Cancel();
         _operationCts?.Dispose();
@@ -1136,5 +1368,7 @@ public sealed class DashboardViewModel : ObservableObject, IAsyncDisposable
             await _events.DisposeAsync().ConfigureAwait(false);
             _events = null;
         }
+
+        await base.DisposeAsync().ConfigureAwait(false);
     }
 }

@@ -8,14 +8,14 @@ public sealed class ServerAutoCheckPlannerTests
     private static readonly DateTimeOffset Now = new(2026, 12, 15, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public void SelectsNeverCheckedAndStaleServersInOldestFirstOrder()
+    public void SelectsNeverCheckedThenDueSuccessesThenDueFailures()
     {
         var servers = new[]
         {
             CreateServer("recent-success", Now.AddMinutes(-10), Now.AddMinutes(-10)),
             CreateServer("recent-failure", Now.AddMinutes(-10), Now.AddMinutes(-30)),
-            CreateServer("stale-success", Now.AddMinutes(-31), Now.AddMinutes(-31)),
-            CreateServer("stale-failure", Now.AddMinutes(-121), Now.AddMinutes(-121)),
+            CreateServer("stale-success", Now.AddMinutes(-40), Now.AddMinutes(-40)),
+            CreateServer("stale-failure", Now.AddMinutes(-121), Now.AddMinutes(-180)),
             CreateServer("never-b", displayName: "b"),
             CreateServer("never-a", displayName: "a"),
             CreateServer("disabled-never", isEnabled: false),
@@ -24,8 +24,46 @@ public sealed class ServerAutoCheckPlannerTests
         var selected = ServerAutoCheckPlanner.SelectDueServers(servers, Now, new ServerAutoCheckOptions());
 
         Assert.Equal(
-            ["never-a", "never-b", "stale-failure", "stale-success"],
+            ["never-a", "never-b", "stale-success", "stale-failure"],
             selected.Select(static server => server.Id));
+    }
+
+    [Fact]
+    public void DueWorkingServersAreRecheckedBeforeOlderFailedServers()
+    {
+        var servers = new[]
+        {
+            CreateServer("failure-two-days", Now.AddDays(-2), null),
+            CreateServer("failure-three-days", Now.AddDays(-3), null),
+            CreateServer("success-45m", Now.AddHours(-1).AddMinutes(15), Now.AddHours(-1).AddMinutes(15)),
+            CreateServer("success-31m", Now.AddMinutes(-31), Now.AddMinutes(-31)),
+        };
+
+        var selected = ServerAutoCheckPlanner.SelectDueServers(
+            servers,
+            Now,
+            new ServerAutoCheckOptions { MaxChecksPerCycle = 2 });
+
+        Assert.Equal(["success-45m", "success-31m"], selected.Select(static server => server.Id));
+    }
+
+    [Fact]
+    public void FailedServersFillTheRemainingCycleBudgetWhenWorkingServersAreFresh()
+    {
+        var servers = new[]
+        {
+            CreateServer("failure-newer", Now.AddHours(-3), Now.AddHours(-5)),
+            CreateServer("failure-older", Now.AddHours(-4), Now.AddHours(-5)),
+            CreateServer("success-fresh", Now.AddMinutes(-5), Now.AddMinutes(-5)),
+            CreateServer("success-due", Now.AddMinutes(-40), Now.AddMinutes(-40)),
+        };
+
+        var selected = ServerAutoCheckPlanner.SelectDueServers(
+            servers,
+            Now,
+            new ServerAutoCheckOptions { MaxChecksPerCycle = 2 });
+
+        Assert.Equal(["success-due", "failure-older"], selected.Select(static server => server.Id));
     }
 
     [Fact]

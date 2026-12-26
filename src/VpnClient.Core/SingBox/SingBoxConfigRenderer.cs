@@ -49,6 +49,19 @@ public static class SingBoxConfigRenderer
 {
     private static readonly JsonSerializerOptions SerializerOptions = new() { WriteIndented = true };
     private static readonly string[] VerificationInboundTags = ["verify-in"];
+    private static readonly HashSet<string> SupportedFingerprints = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "chrome",
+        "firefox",
+        "edge",
+        "safari",
+        "360",
+        "qq",
+        "ios",
+        "android",
+        "random",
+        "randomized",
+    };
 
     public static string Render(ServerConfig server, SingBoxRenderOptions? options = null)
     {
@@ -333,7 +346,7 @@ public static class SingBoxConfigRenderer
         var rawNetwork = (Param(p, "network", "net", "type") ?? defaultNetwork).Trim().ToLowerInvariant();
         var network = rawNetwork switch
         {
-            "" or "none" or "tcp" => "tcp",
+            "" or "none" or "tcp" or "raw" => "tcp",
             "ws" or "websocket" => "ws",
             "h2" or "http2" => "http",
             _ => rawNetwork,
@@ -440,12 +453,13 @@ public static class SingBoxConfigRenderer
             tls["alpn"] = alpn;
         }
 
-        if (Param(p, "fingerprint", "fp") is { Length: > 0 } fingerprint)
+        if (Param(p, "fingerprint", "fp") is { Length: > 0 } fingerprint
+            && NormalizeFingerprint(fingerprint) is { Length: > 0 } normalizedFingerprint)
         {
             tls["utls"] = new Dictionary<string, object?>
             {
                 ["enabled"] = true,
-                ["fingerprint"] = NormalizeFingerprint(fingerprint),
+                ["fingerprint"] = normalizedFingerprint,
             };
         }
 
@@ -466,9 +480,18 @@ public static class SingBoxConfigRenderer
         output["tls"] = tls;
     }
 
-    private static string NormalizeFingerprint(string fingerprint)
+    private static string? NormalizeFingerprint(string fingerprint)
     {
-        return fingerprint.Equals("randomized", StringComparison.OrdinalIgnoreCase) ? "randomized" : fingerprint;
+        var normalized = fingerprint.Trim().ToLowerInvariant();
+        if (normalized is "" or "none" or "disabled" or "off")
+        {
+            return null;
+        }
+
+        // Public subscriptions often contain uTLS names that sing-box rejects (for example
+        // "unsafe" or "golang"). Fall back to sing-box's default chrome fingerprint instead
+        // of failing to start the whole configuration.
+        return SupportedFingerprints.Contains(normalized) ? normalized : "chrome";
     }
 
     private static string NormalizeShadowsocksNetwork(string value)

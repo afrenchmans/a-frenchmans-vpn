@@ -14,7 +14,8 @@ public sealed class ServerAutoCheckService(
     ServerCheckGate checkGate,
     ServerAutoCheckOptions options)
 {
-    public event EventHandler? BatchCompleted;
+    /// <summary>Raised after a batch is checked and persisted; carries the batch results for live UI updates.</summary>
+    public event EventHandler<IReadOnlyList<CheckResult>>? BatchCompleted;
 
     public async Task<int> CheckDueServersAsync(Func<bool> canContinue, CancellationToken cancellationToken = default)
     {
@@ -41,7 +42,7 @@ public sealed class ServerAutoCheckService(
                 .ConfigureAwait(false);
             await checkRepository.AddResultsAsync(results, cancellationToken).ConfigureAwait(false);
             checkedCount += results.Count;
-            BatchCompleted?.Invoke(this, EventArgs.Empty);
+            BatchCompleted?.Invoke(this, results);
 
             if (options.BatchDelay > TimeSpan.Zero)
             {

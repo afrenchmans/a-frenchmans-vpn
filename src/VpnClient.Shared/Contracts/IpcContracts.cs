@@ -12,9 +12,13 @@ public static class Ipc
 
     public const string PipePath = @"\\.\pipe\" + PipeName;
 
-    public const int MaxMessageBytes = 16 * 1024 * 1024;
+    // The full ListServers response now exceeds 16 MB (36k+ summaries); keep headroom for growth.
+    public const int MaxMessageBytes = 64 * 1024 * 1024;
 
     public const int RequestTimeoutMs = 30_000;
+
+    /// <summary>Full server list builds in ~18 s on a 36k pool, so it gets a wider client timeout.</summary>
+    public static readonly TimeSpan ServerListTimeout = TimeSpan.FromMinutes(2);
 }
 
 public static class IpcCommands
@@ -78,6 +82,12 @@ public static class IpcEvents
     public const string Traffic = "Traffic";
     public const string Log = "Log";
     public const string ServersUpdated = "ServersUpdated";
+
+    /// <summary>
+    /// One finished background auto-check batch. The payload is the serialized list of
+    /// <c>CheckResult</c> values so the UI can update and re-sort the list without a full reload.
+    /// </summary>
+    public const string ServersChecked = "ServersChecked";
     public const string SourceUpdated = "SourceUpdated";
     public const string RulesUpdated = "RulesUpdated";
     public const string Failover = "Failover";

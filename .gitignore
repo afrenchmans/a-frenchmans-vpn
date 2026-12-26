@@ -38,6 +38,9 @@ coverage.*
 # Local secrets
 gh-token.txt
 
+# Local session archives
+session/
+
 # OS files
 Thumbs.db
 Desktop.ini

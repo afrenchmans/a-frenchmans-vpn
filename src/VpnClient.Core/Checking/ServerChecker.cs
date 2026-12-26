@@ -110,7 +110,7 @@ public sealed class ServerChecker : IServerChecker
                 HttpStatus = quality.HttpStatus ?? firstProxy.HttpStatus,
                 FailureKind = failureKind,
                 ErrorSanitized = verificationSucceeded ? null : BuildError(tcp, quality, firstProxy),
-            };
+            }.WithoutMetricsOnFailure();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

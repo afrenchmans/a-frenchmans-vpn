@@ -147,6 +147,150 @@ public sealed class SqliteServerCheckRepositoryTests
     }
 
     [Fact]
+    public async Task RecentResultsForServersAreReturnedInOneBatchedReadWithPerServerLimit()
+    {
+        var directory = CreateTempDirectory();
+        try
+        {
+            var databasePath = Path.Combine(directory, "checks.db");
+            var serverRepository = new SqliteServerRepository(databasePath, new PassthroughSecretProtector());
+            var checkRepository = new SqliteServerCheckRepository(databasePath);
+            try
+            {
+                await serverRepository.InitializeAsync();
+                await checkRepository.InitializeAsync();
+                await serverRepository.UpsertServersAsync([CreateServer("a"), CreateServer("b"), CreateServer("c")]);
+
+                var baseTime = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+                await checkRepository.AddResultsAsync(
+                [
+                    Success("a", baseTime, 300),
+                    Success("a", baseTime.AddMinutes(1), 200),
+                    Success("a", baseTime.AddMinutes(2), 100),
+                    Success("b", baseTime.AddMinutes(5), 150),
+                    Success("c", baseTime.AddMinutes(6), 250),
+                ]);
+
+                var recent = await checkRepository.GetRecentResultsForServersAsync(["a", "b"], limit: 2);
+                Assert.Equal(2, recent.Count);
+                Assert.Equal([100, 200], recent["a"].Select(static result => result.LatencyMs).ToArray());
+                Assert.Equal([150], recent["b"].Select(static result => result.LatencyMs).ToArray());
+                Assert.DoesNotContain("c", recent.Keys, StringComparer.OrdinalIgnoreCase);
+
+                var limited = await checkRepository.GetRecentResultsForServersAsync(["A", "b", "missing"], limit: 1);
+                Assert.Equal(2, limited.Count);
+                Assert.Equal(100, Assert.Single(limited["a"]).LatencyMs);
+                Assert.Equal(150, Assert.Single(limited["b"]).LatencyMs);
+                Assert.Empty(await checkRepository.GetRecentResultsForServersAsync([], limit: 10));
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+                    () => checkRepository.GetRecentResultsForServersAsync(["a"], limit: 0));
+            }
+            finally
+            {
+                checkRepository.Dispose();
+                serverRepository.Dispose();
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task FailedChecksNeverExposePingMetricsButKeepDiagnosticLatencies()
+    {
+        var directory = CreateTempDirectory();
+        try
+        {
+            var databasePath = Path.Combine(directory, "failed-metrics.db");
+            var serverRepository = new SqliteServerRepository(databasePath, new PassthroughSecretProtector());
+            var checkRepository = new SqliteServerCheckRepository(databasePath);
+            try
+            {
+                await serverRepository.InitializeAsync();
+                await checkRepository.InitializeAsync();
+                await serverRepository.UpsertServersAsync([CreateServer("a")]);
+
+                var failed = new CheckResult
+                {
+                    ServerId = "a",
+                    CheckedAt = DateTimeOffset.UtcNow,
+                    TcpConnected = true,
+                    ProxyHttp204Connected = false,
+                    Success = false,
+                    TcpLatencyMs = 25,
+                    ProxyLatencyMs = 120,
+                    LatencyMs = 120,
+                    ConnectMs = 15,
+                    FirstByteMs = 110,
+                    DownloadKbps = 1000,
+                    UploadKbps = 500,
+                    JitterMs = 12,
+                    FailureKind = CheckFailureKind.Timeout,
+                    ErrorSanitized = "probe timed out",
+                };
+                await checkRepository.AddResultAsync(failed);
+
+                var latest = Assert.Single(await checkRepository.GetLatestResultsAsync());
+                Assert.False(latest.Success);
+                Assert.Null(latest.LatencyMs);
+                Assert.Null(latest.ConnectMs);
+                Assert.Null(latest.FirstByteMs);
+                Assert.Null(latest.DownloadKbps);
+                Assert.Null(latest.UploadKbps);
+                Assert.Null(latest.JitterMs);
+                Assert.Equal(25, latest.TcpLatencyMs);
+                Assert.Equal(120, latest.ProxyLatencyMs);
+
+                var history = Assert.Single(await checkRepository.GetRecentResultsAsync("a", 10));
+                Assert.Null(history.LatencyMs);
+                Assert.Null(history.JitterMs);
+                Assert.Equal(25, history.TcpLatencyMs);
+                Assert.Equal(120, history.ProxyLatencyMs);
+
+                await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+                {
+                    DataSource = databasePath,
+                    Pooling = false,
+                }.ToString()))
+                {
+                    await connection.OpenAsync();
+                    await using (var raw = connection.CreateCommand())
+                    {
+                        raw.CommandText = "SELECT latency_ms FROM checks WHERE server_id='a';";
+                        Assert.Equal(DBNull.Value, await raw.ExecuteScalarAsync());
+                    }
+
+                    // Simulate a legacy row written by an older checker that stored the TCP ping on failure.
+                    await using var legacy = connection.CreateCommand();
+                    legacy.CommandText =
+                        """
+                        UPDATE checks SET latency_ms=77, jitter_ms=9 WHERE server_id='a';
+                        UPDATE check_history SET latency_ms=77, jitter_ms=9 WHERE server_id='a';
+                        """;
+                    await legacy.ExecuteNonQueryAsync();
+                }
+
+                var legacyLatest = Assert.Single(await checkRepository.GetLatestResultsAsync());
+                Assert.Null(legacyLatest.LatencyMs);
+                Assert.Null(legacyLatest.JitterMs);
+                Assert.Equal(25, legacyLatest.TcpLatencyMs);
+                Assert.Equal(120, legacyLatest.ProxyLatencyMs);
+            }
+            finally
+            {
+                checkRepository.Dispose();
+                serverRepository.Dispose();
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task LegacySchemaWithoutProbeColumnsMigratesToVersion3AndReadsOldRows()
     {
         var directory = CreateTempDirectory();

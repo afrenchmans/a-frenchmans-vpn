@@ -28,8 +28,12 @@ public sealed partial class ServerAutoCheckScheduler(
             {
                 try
                 {
+                    // Keep checking the pool in the background while the tunnel is connected too:
+                    // the working pool is rechecked every SuccessRecheckInterval so servers that
+                    // died are moved to the bottom of the list promptly. Only the short
+                    // Connecting/Reconnecting transitions pause new batches.
                     var checkedCount = await autoCheck.CheckDueServersAsync(
-                        () => connectionManager.Status.State is TunnelState.Disconnected or TunnelState.Failed,
+                        () => connectionManager.Status.State is not (TunnelState.Connecting or TunnelState.Reconnecting),
                         stoppingToken).ConfigureAwait(false);
                     if (checkedCount > 0)
                     {
@@ -63,8 +67,12 @@ public sealed partial class ServerAutoCheckScheduler(
 
     private DateTimeOffset _lastServersUpdate = DateTimeOffset.MinValue;
 
-    private void OnBatchCompleted(object? sender, EventArgs e)
+    private void OnBatchCompleted(object? sender, IReadOnlyList<CheckResult> results)
     {
+        // Push every finished batch to UI clients so the list re-sorts live (failed servers sink
+        // to the bottom) instead of waiting for the end of a cycle that can take minutes.
+        connectionManager.PublishAutoCheckedServers(results);
+
         var now = DateTimeOffset.UtcNow;
         if (now - _lastServersUpdate < ServersUpdateInterval)
         {

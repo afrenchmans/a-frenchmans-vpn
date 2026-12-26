@@ -101,7 +101,7 @@ public sealed class IpcService : IDisposable
         SendAsync<ConnectionStatus>(IpcCommands.GetStatus, cancellationToken: cancellationToken);
 
     public Task<List<ServerSummary>?> ListServersAsync(CancellationToken cancellationToken = default) =>
-        SendAsync<List<ServerSummary>>(IpcCommands.ListServers, cancellationToken: cancellationToken);
+        SendAsync<List<ServerSummary>>(IpcCommands.ListServers, cancellationToken: cancellationToken, timeout: Ipc.ServerListTimeout);
 
     public Task<List<SourceSummary>?> ListSourcesAsync(CancellationToken cancellationToken = default) =>
         SendAsync<List<SourceSummary>>(IpcCommands.ListSources, cancellationToken: cancellationToken);

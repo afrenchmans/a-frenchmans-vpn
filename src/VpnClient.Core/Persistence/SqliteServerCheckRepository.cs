@@ -91,8 +91,9 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
                     continue;
                 }
 
-                var safeError = result.ErrorSanitized is null ? null : SensitiveDataSanitizer.Sanitize(result.ErrorSanitized);
-                var checkedAt = FormatTimestamp(result.CheckedAt);
+                var normalized = result.WithoutMetricsOnFailure();
+                var safeError = normalized.ErrorSanitized is null ? null : SensitiveDataSanitizer.Sanitize(normalized.ErrorSanitized);
+                var checkedAt = FormatTimestamp(normalized.CheckedAt);
 
                 await using (var history = connection.CreateCommand())
                 {
@@ -110,7 +111,7 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
                             @download_kbps, @upload_kbps, @jitter_ms, @probe_count, @probe_success_count,
                             @http_status, @failure_kind, @error_sanitized);
                         """;
-                    AddCommonParameters(history, result, checkedAt, safeError);
+                    AddCommonParameters(history, normalized, checkedAt, safeError);
                     await history.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 }
 
@@ -148,7 +149,7 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
                             failure_kind=excluded.failure_kind,
                             error_sanitized=excluded.error_sanitized;
                         """;
-                    AddCommonParameters(latest, result, checkedAt, safeError);
+                    AddCommonParameters(latest, normalized, checkedAt, safeError);
                     await latest.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 }
 
@@ -165,9 +166,9 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
                         WHERE id=@server_id;
                         """;
                     server.Parameters.AddWithValue("@checked_at", checkedAt);
-                    server.Parameters.AddWithValue("@success", result.Success ? 1 : 0);
-                    server.Parameters.AddWithValue("@server_id", result.ServerId);
-                    server.Parameters.AddWithValue("@last_error", result.Success ? DBNull.Value : safeError is null ? DBNull.Value : safeError);
+                    server.Parameters.AddWithValue("@success", normalized.Success ? 1 : 0);
+                    server.Parameters.AddWithValue("@server_id", normalized.ServerId);
+                    server.Parameters.AddWithValue("@last_error", normalized.Success ? DBNull.Value : safeError is null ? DBNull.Value : safeError);
                     await server.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 }
             }
@@ -204,6 +205,70 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
                 results.Add(ReadResult(reader));
+            }
+
+            return results;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<CheckResult>>> GetRecentResultsForServersAsync(
+        IReadOnlyCollection<string> serverIds,
+        int limit = 50,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(serverIds);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        var requestedIds = new HashSet<string>(serverIds, StringComparer.OrdinalIgnoreCase);
+        var results = new Dictionary<string, IReadOnlyList<CheckResult>>(StringComparer.OrdinalIgnoreCase);
+        if (requestedIds.Count == 0)
+        {
+            return results;
+        }
+
+        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                SELECT server_id, checked_at, tcp_connected, proxy_http204_connected, success,
+                       tcp_latency_ms, proxy_latency_ms, latency_ms, connect_ms, first_byte_ms,
+                       download_kbps, upload_kbps, jitter_ms, probe_count, probe_success_count,
+                       http_status, failure_kind, error_sanitized
+                FROM (
+                    SELECT *,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY server_id
+                               ORDER BY checked_at DESC, id DESC
+                           ) AS history_rank
+                    FROM check_history
+                )
+                WHERE history_rank <= @limit
+                ORDER BY server_id, checked_at DESC, id DESC;
+                """;
+            command.Parameters.AddWithValue("@limit", limit);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                var result = ReadResult(reader);
+                if (!requestedIds.Contains(result.ServerId))
+                {
+                    continue;
+                }
+
+                if (!results.TryGetValue(result.ServerId, out var history))
+                {
+                    history = new List<CheckResult>();
+                    results[result.ServerId] = history;
+                }
+
+                ((List<CheckResult>)history).Add(result);
             }
 
             return results;
@@ -352,7 +417,7 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
                 ? kind
                 : CheckFailureKind.RequestFailed,
             ErrorSanitized = ReadNullableString(reader, "error_sanitized"),
-        };
+        }.WithoutMetricsOnFailure();
     }
 
     private static int? ReadNullableInt(SqliteDataReader reader, string name)

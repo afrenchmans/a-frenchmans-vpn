@@ -291,6 +291,51 @@ public sealed class ConnectBestSelectorTests
     }
 
     [Fact]
+    public async Task LiveCheckBudgetExpiryFallsBackToCachedHistoryInsteadOfHanging()
+    {
+        var directory = CreateTempDirectory();
+        try
+        {
+            var databasePath = Path.Combine(directory, "connect.db");
+            var servers = new SqliteServerRepository(databasePath, new PassthroughSecretProtector());
+            var checks = new SqliteServerCheckRepository(databasePath);
+            try
+            {
+                await servers.InitializeAsync();
+                await checks.InitializeAsync();
+                await servers.UpsertSourceAsync(new ServerSource { Id = "manual", Name = "Manual", Url = "manual://local" });
+                var cached = CreateServer("cached", ServerProtocol.VLess, "DE", false, "manual");
+                await servers.UpsertServersAsync([cached]);
+                await checks.AddResultAsync(Success(cached.Id, DateTimeOffset.UtcNow.AddHours(-3), 120, 5_000, 2_000));
+
+                var checker = new FakeChecker { HangUntilCancelled = true };
+                var selector = new ConnectBestSelector(
+                    servers,
+                    checks,
+                    checker,
+                    new ServerRatingOptions { LiveCheckBudget = TimeSpan.FromMilliseconds(150) });
+
+                var started = System.Diagnostics.Stopwatch.StartNew();
+                var result = await selector.FindBestAsync(checkServers: true);
+
+                Assert.True(started.Elapsed < TimeSpan.FromSeconds(5), "Live check budget was not enforced.");
+                Assert.Empty(result.LatestChecks);
+                Assert.Equal(cached.Id, result.BestServer?.Id);
+                Assert.True(result.UsedStaleData);
+            }
+            finally
+            {
+                checks.Dispose();
+                servers.Dispose();
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task StaleCachedSuccessIsUsedOnlyAsFallbackBehindFreshServers()
     {
         var directory = CreateTempDirectory();
@@ -415,6 +460,8 @@ public sealed class ConnectBestSelectorTests
 
         public bool FailAll { get; set; }
 
+        public bool HangUntilCancelled { get; set; }
+
         public Task<CheckResult> CheckAsync(ServerConfig server, CancellationToken cancellationToken = default)
         {
             CheckedIds.Add(server.Id);
@@ -437,6 +484,11 @@ public sealed class ConnectBestSelectorTests
 
         public async Task<IReadOnlyList<CheckResult>> CheckManyAsync(IEnumerable<ServerConfig> servers, CancellationToken cancellationToken = default)
         {
+            if (HangUntilCancelled)
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
             var results = new List<CheckResult>();
             foreach (var server in servers)
             {

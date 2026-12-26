@@ -51,6 +51,58 @@ public sealed class SplitTunnelingRendererTests
     }
 
     [Fact]
+    public void DohRaceRulesRemainAfterSplitTunnelingRulesAreInserted()
+    {
+        var onlySelected = Profile(SplitTunnelMode.OnlySelectedThroughVpn);
+        onlySelected.Apps.Add(AppRule.FromProcessName("chrome"));
+        onlySelected.Domains.Add(DomainRule.Domain("bank.example"));
+        var directFinalDns = RenderDns(onlySelected);
+        Assert.Equal("local-dns", directFinalDns.GetProperty("final").GetString());
+        AssertRaceRulesAfterSplitRules(directFinalDns);
+
+        var allExcept = Profile(SplitTunnelMode.AllThroughVpnExceptSelected);
+        allExcept.Apps.Add(AppRule.FromProcessName("chrome"));
+        var vpnFinalDns = RenderDns(allExcept);
+        Assert.Equal("remote-dns", vpnFinalDns.GetProperty("final").GetString());
+        AssertRaceRulesAfterSplitRules(vpnFinalDns);
+    }
+
+    private static void AssertRaceRulesAfterSplitRules(JsonElement dns)
+    {
+        var serverTags = dns.GetProperty("servers").EnumerateArray()
+            .Select(static server => server.GetProperty("tag").GetString())
+            .ToHashSet(StringComparer.Ordinal);
+        var rules = dns.GetProperty("rules").EnumerateArray().ToList();
+        var splitRuleIndexes = rules
+            .Select(static (rule, index) => (rule, index))
+            .Where(static item => item.rule.TryGetProperty("rule_set", out var ruleSet) && ruleSet.GetString() == SplitTunnelRuleSets.AppsTag)
+            .Select(static item => item.index)
+            .ToList();
+        var evaluateIndexes = rules
+            .Select(static (rule, index) => (rule, index))
+            .Where(static item => item.rule.TryGetProperty("action", out var action) && action.GetString() == "evaluate")
+            .Select(static item => item.index)
+            .ToList();
+        Assert.Equal(3, evaluateIndexes.Count);
+        Assert.Contains(splitRuleIndexes, static index => index >= 0);
+        Assert.All(splitRuleIndexes, splitIndex => Assert.All(evaluateIndexes, evaluateIndex => Assert.True(splitIndex < evaluateIndex)));
+
+        var evaluateTags = rules
+            .Where(static rule => rule.TryGetProperty("action", out var action) && action.GetString() == "evaluate")
+            .Select(static rule => rule.GetProperty("tag").GetString())
+            .ToList();
+        Assert.Equal(["remote-dns", "remote-dns-2", "remote-dns-3"], evaluateTags);
+        Assert.All(evaluateTags, tag => Assert.Contains(tag, serverTags));
+
+        var respondRules = rules
+            .Where(static rule => rule.TryGetProperty("action", out var action) && action.GetString() == "respond")
+            .ToList();
+        Assert.Equal(6, respondRules.Count);
+        Assert.All(respondRules, rule => Assert.True(rule.GetProperty("race").GetBoolean()));
+        Assert.All(respondRules, rule => Assert.Contains(rule.GetProperty("match_response").GetString(), serverTags));
+    }
+
+    [Fact]
     public void FullPathProcessNameHelpersUwpAndRegexRulesAreRendered()
     {
         var profile = Profile(SplitTunnelMode.OnlySelectedThroughVpn);

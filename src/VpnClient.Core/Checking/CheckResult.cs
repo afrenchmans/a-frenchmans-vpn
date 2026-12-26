@@ -70,4 +70,26 @@ public sealed record CheckResult
             ErrorSanitized = error is null ? null : SensitiveDataSanitizer.Sanitize(error),
         };
     }
+
+    /// <summary>
+    /// Returns a result that never exposes user-facing quality metrics (ping, speed, jitter)
+    /// for a check that did not actually succeed. Diagnostic TCP/proxy latency samples are kept.
+    /// </summary>
+    public CheckResult WithoutMetricsOnFailure()
+    {
+        if (Success)
+        {
+            return this;
+        }
+
+        return this with
+        {
+            LatencyMs = null,
+            ConnectMs = null,
+            FirstByteMs = null,
+            DownloadKbps = null,
+            UploadKbps = null,
+            JitterMs = null,
+        };
+    }
 }

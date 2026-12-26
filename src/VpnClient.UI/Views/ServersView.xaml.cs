@@ -1,92 +1,179 @@
 using System.Windows;
-using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using Microsoft.Win32;
-using VpnClient.Contracts;
-using VpnClient.UI.Services;
+using System.Windows.Media;
+using System.Windows.Threading;
 using VpnClient.UI.ViewModels;
 
 namespace VpnClient.UI.Views;
 
 public partial class ServersView : System.Windows.Controls.UserControl
 {
+    private ServersViewModel? _subscribedViewModel;
+    private ServerItemViewModel? _viewportAnchor;
+
     public ServersView()
     {
         InitializeComponent();
-        Loaded += async (_, _) =>
-        {
-            if (DataContext is ServersViewModel vm)
-            {
-                await vm.RefreshAsync();
-            }
-        };
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
     }
 
-    private void OnServerDoubleClick(object sender, MouseButtonEventArgs e)
-    {
-        if (DataContext is ServersViewModel vm
-            && sender is ListViewItem { DataContext: ServerItemViewModel server })
-        {
-            vm.ActivateServer(server);
-            e.Handled = true;
-        }
-    }
-
-    private async void OnImportQrFileClick(object sender, RoutedEventArgs e)
+    private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         if (DataContext is not ServersViewModel vm)
         {
             return;
         }
 
-        var loc = LocalizationService.Instance;
-        var dialog = new OpenFileDialog
+        if (!ReferenceEquals(_subscribedViewModel, vm))
         {
-            Filter = loc.T("ImportQrFileFilter"),
-            CheckFileExists = true,
-            Multiselect = false,
-            Title = loc.T("ImportQrFile"),
-        };
-        if (dialog.ShowDialog(Window.GetWindow(this)) == true)
+            if (_subscribedViewModel is not null)
+            {
+                Unsubscribe(_subscribedViewModel);
+            }
+
+            _subscribedViewModel = vm;
+            vm.ScrollToServerRequested += OnScrollToServerRequested;
+            vm.BackgroundReorderStarting += OnBackgroundReorderStarting;
+            vm.BackgroundReorderCompleted += OnBackgroundReorderCompleted;
+        }
+
+        // Список уже загружен на старте приложения; повторный запрос на каждое открытие
+        // вкладки занимает секунды и сбрасывает выбор пользователя.
+        await vm.EnsureLoadedAsync();
+        if (vm.SelectedServer is { } selected)
         {
-            await vm.ImportQrFileAsync(dialog.FileName);
+            ScrollToServer(selected);
         }
     }
 
-    private async void OnAddCustomSourceClick(object sender, RoutedEventArgs e)
+    private void OnUnloaded(object sender, RoutedEventArgs e)
     {
-        if (DataContext is not ServersViewModel vm || string.IsNullOrWhiteSpace(vm.ManualServerText))
+        if (_subscribedViewModel is null)
         {
             return;
         }
 
-        var value = vm.ManualServerText.Trim();
-        if (Uri.TryCreate(value, UriKind.Absolute, out var uri)
-            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        Unsubscribe(_subscribedViewModel);
+        _subscribedViewModel = null;
+    }
+
+    private void Unsubscribe(ServersViewModel vm)
+    {
+        vm.ScrollToServerRequested -= OnScrollToServerRequested;
+        vm.BackgroundReorderStarting -= OnBackgroundReorderStarting;
+        vm.BackgroundReorderCompleted -= OnBackgroundReorderCompleted;
+    }
+
+    private void OnBackgroundReorderStarting(object? sender, EventArgs e)
+    {
+        _viewportAnchor = FindTopVisibleServer();
+    }
+
+    private void OnBackgroundReorderCompleted(object? sender, EventArgs e)
+    {
+        var anchor = _viewportAnchor;
+        _viewportAnchor = null;
+        if (anchor is not null)
         {
-            try
+            ScrollToServer(anchor);
+        }
+    }
+
+    private ServerItemViewModel? FindTopVisibleServer()
+    {
+        if (!ServersList.IsVisible || ServersList.ActualHeight <= 0 || ServersList.ActualWidth <= 0)
+        {
+            return null;
+        }
+
+        // Probe a few points below the top edge: with grouping the first rows can be group headers.
+        var x = Math.Min(24, ServersList.ActualWidth / 2);
+        var maxY = Math.Min(ServersList.ActualHeight, 160);
+        for (var y = 6.0; y < maxY; y += 14)
+        {
+            var hit = VisualTreeHelper.HitTest(ServersList, new System.Windows.Point(x, y));
+            for (var current = hit?.VisualHit; current is not null; current = VisualTreeHelper.GetParent(current))
             {
-                // Custom source из Servers: URL подписки. WireGuard/share-links остаются manual server.
-                // Используем тот же IPC AddSource через SourcesViewModel? Здесь отправляем напрямую.
-                var ipc = App.Services.GetService(typeof(IpcService)) as IpcService;
-                if (ipc is not null)
+                if (current is System.Windows.Controls.ListViewItem { DataContext: ServerItemViewModel server })
                 {
-                    await ipc.SendAsync(IpcCommands.AddSource, new AddSourceRequest { Url = value }, CancellationToken.None);
-                    vm.ManualServerText = string.Empty;
-                    await vm.RefreshAsync();
+                    return server;
                 }
             }
-            catch (Exception ex)
-            {
-                vm.ManualServerText = value;
-                // StatusMessage санитизируется VM.
-                vm.StatusMessage = IpcService.Sanitize(ex.Message) ?? string.Empty;
-            }
         }
-        else
+
+        return null;
+    }
+
+    private void OnScrollToServerRequested(object? sender, ServerItemViewModel server)
+    {
+        ScrollToServer(server);
+    }
+
+    private void ScrollToServer(ServerItemViewModel server)
+    {
+        _ = Dispatcher.BeginInvoke(
+            new Action(() => ServersList.ScrollIntoView(server)),
+            DispatcherPriority.Background);
+    }
+
+    private void OnServerDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || IsInsideButton(e.OriginalSource as DependencyObject))
         {
-            await vm.ImportContentAsync(value, addAsSourceIfUrl: false);
-            vm.ManualServerText = string.Empty;
+            return;
         }
+
+        if (DataContext is ServersViewModel vm
+            && sender is System.Windows.Controls.ListViewItem { DataContext: ServerItemViewModel server })
+        {
+            vm.ActivateServer(server);
+            e.Handled = true;
+        }
+    }
+
+    private void OnServersListPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter
+            && DataContext is ServersViewModel vm
+            && vm.SelectedServer is not null)
+        {
+            vm.ActivateServer(vm.SelectedServer);
+            e.Handled = true;
+        }
+    }
+
+    private static bool IsInsideButton(DependencyObject? source)
+    {
+        for (var current = source; current is not null;)
+        {
+            if (current is ButtonBase)
+            {
+                return true;
+            }
+
+            current = current is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(current) ?? LogicalTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
+        }
+
+        return false;
+    }
+
+    private void OnAddServerClick(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not ServersViewModel vm)
+        {
+            return;
+        }
+
+        vm.ClearStatus();
+        var dialog = new AddServerDialog
+        {
+            DataContext = vm,
+            Owner = Window.GetWindow(this),
+        };
+        dialog.ShowDialog();
     }
 }

@@ -42,13 +42,20 @@ public sealed class ServerAutoCheckServiceTests
                         MaxChecksPerCycle = 10,
                     });
                 var completedBatches = 0;
-                service.BatchCompleted += (_, _) => completedBatches++;
+                IReadOnlyList<CheckResult>? batchResults = null;
+                service.BatchCompleted += (_, results) =>
+                {
+                    completedBatches++;
+                    batchResults = results;
+                };
 
                 var checkedCount = await service.CheckDueServersAsync(() => true);
 
                 Assert.Equal(2, checkedCount);
                 Assert.Equal(["never", "stale-failure"], checker.CheckedIds);
                 Assert.Equal(1, completedBatches);
+                Assert.NotNull(batchResults);
+                Assert.Equal(["never", "stale-failure"], batchResults!.Select(static result => result.ServerId));
                 var latest = await checks.GetLatestResultsAsync();
                 Assert.Equal(2, latest.Count);
                 Assert.All(latest, static result => Assert.True(result.Success));

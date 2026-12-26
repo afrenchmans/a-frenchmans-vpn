@@ -59,9 +59,9 @@ public partial class ProgramsView : System.Windows.Controls.UserControl
 
     private void OnRenameProfileClick(object sender, RoutedEventArgs e)
     {
-        if (Vm is not null && !string.IsNullOrWhiteSpace(Vm.NewProfileName))
+        if (Vm is not null && !string.IsNullOrWhiteSpace(Vm.RenameProfileName))
         {
-            _ = Vm.RenameProfileAsync(Vm.NewProfileName);
+            _ = Vm.RenameProfileAsync(Vm.RenameProfileName);
         }
     }
 

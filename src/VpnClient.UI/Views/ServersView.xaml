@@ -1,79 +1,241 @@
 <UserControl x:Class="VpnClient.UI.Views.ServersView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:loc="clr-namespace:VpnClient.UI.Markup">
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="16">
-            <TextBlock FontSize="22" FontWeight="SemiBold" Text="{loc:Loc Servers}"/>
+             xmlns:controls="clr-namespace:VpnClient.UI.Controls"
+             xmlns:loc="clr-namespace:VpnClient.UI.Markup"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+             xmlns:vm="clr-namespace:VpnClient.UI.ViewModels">
+    <UserControl.Resources>
+        <Style x:Key="DetailLabelStyle" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource HintTextStyle}">
+            <Setter Property="Width" Value="118"/>
+            <Setter Property="Margin" Value="0,3"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+        </Style>
+        <Style x:Key="DetailValueStyle" TargetType="{x:Type TextBlock}">
+            <Setter Property="Margin" Value="0,3"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+    </UserControl.Resources>
 
-            <Border BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,12" CornerRadius="8">
-                <StackPanel>
-                    <TextBlock FontWeight="SemiBold" Text="{loc:Loc PrivacyWarningTitle}"/>
-                    <TextBlock Text="{loc:Loc PrivacyWarning}" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                </StackPanel>
-            </Border>
+    <Grid Margin="20,20,20,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
 
-            <Grid Margin="0,0,0,8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="140"/>
-                    <ColumnDefinition Width="140"/>
-                    <ColumnDefinition Width="140"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <TextBox Grid.Column="0" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Margin="4"/>
-                <ComboBox Grid.Column="1" Margin="4" IsEditable="True" Text="{Binding ProtocolFilter, UpdateSourceTrigger=PropertyChanged}"
-                          ItemsSource="{Binding ProtocolOptions}" SelectedItem="{Binding ProtocolFilter}"/>
-                <ComboBox Grid.Column="2" Margin="4" IsEditable="True" Text="{Binding CountryFilter, UpdateSourceTrigger=PropertyChanged}"
-                          ItemsSource="{Binding CountryOptions}" SelectedItem="{Binding CountryFilter}"/>
-                <ComboBox Grid.Column="3" Margin="4" IsEditable="True" Text="{Binding SourceFilter, UpdateSourceTrigger=PropertyChanged}"
-                          ItemsSource="{Binding SourceOptions}" SelectedItem="{Binding SourceFilter}"/>
-                <CheckBox Grid.Column="4" Content="{loc:Loc FavoritesOnly}" IsChecked="{Binding FavoritesOnly}" Margin="8,4"/>
-            </Grid>
-
-            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                <Button Content="{loc:Loc Refresh}" Command="{Binding RefreshCommand}" Margin="4"/>
-                <Button Content="{loc:Loc CheckServer}" Command="{Binding CheckServerCommand}" Margin="4"/>
-                <Button Content="{loc:Loc CheckAllServers}" Command="{Binding CheckAllServersCommand}" Margin="4"/>
-                <Button Content="{loc:Loc Cancel}" Command="{Binding CancelCommand}" Margin="4"/>
-                <Button Content="{loc:Loc Connect}" Command="{Binding ConnectServerCommand}" CommandParameter="{Binding SelectedServer}" Margin="4"/>
-                <Button Content="{loc:Loc RemoveSelected}" Command="{Binding RemoveSelectedCommand}" Margin="4"/>
+        <Grid Grid.Row="0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Row="0" Grid.Column="0" Style="{StaticResource PageTitleStyle}" Text="{loc:Loc Servers}" VerticalAlignment="Center"/>
+            <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="{loc:Loc AddServer}" Click="OnAddServerClick" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,8,0"/>
+                <Button Content="{loc:Loc Refresh}" Command="{Binding RefreshCommand}" Margin="0,0,8,0"/>
+                <Button Content="{loc:Loc CheckServer}" Command="{Binding CheckServerCommand}" Margin="0,0,8,0"/>
+                <Button Content="{loc:Loc CheckAllServers}" Command="{Binding CheckAllServersCommand}" Margin="0,0,8,0"/>
+                <Button Content="{loc:Loc Connect}" Command="{Binding ConnectServerCommand}" CommandParameter="{Binding SelectedServer}" Margin="0,0,8,0"/>
+                <Button Content="{loc:Loc RemoveSelected}" Command="{Binding RemoveSelectedCommand}" Margin="0,0,8,0"/>
+                <Button Content="{loc:Loc Cancel}" Command="{Binding CancelCommand}"/>
             </StackPanel>
-            <TextBlock Text="{Binding StatusMessage}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="4"/>
+            <TextBlock Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Style="{StaticResource PageSubtitleStyle}" Text="{loc:Loc ServersSubtitle}"/>
+        </Grid>
 
-            <ListView ItemsSource="{Binding FilteredServers}" SelectedItem="{Binding SelectedServer}" Height="430" Margin="4"
-                      VirtualizingStackPanel.IsVirtualizing="True"
-                      VirtualizingStackPanel.VirtualizationMode="Recycling"
-                      ScrollViewer.CanContentScroll="True">
-                <ListView.ItemContainerStyle>
-                    <Style TargetType="{x:Type ListViewItem}">
-                        <EventSetter Event="MouseDoubleClick" Handler="OnServerDoubleClick"/>
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding IsWorking}" Value="True">
-                                <Setter Property="Background" Value="{DynamicResource SystemFillColorSuccessBackgroundBrush}"/>
-                                <Setter Property="BorderBrush" Value="{DynamicResource SystemFillColorSuccessBrush}"/>
-                                <Setter Property="BorderThickness" Value="3,0,0,0"/>
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </ListView.ItemContainerStyle>
-                <ListView.View>
-                    <GridView>
-                        <GridViewColumn Header="{loc:Loc Favorites}" Width="60">
-                            <GridViewColumn.CellTemplate>
+        <ui:InfoBar Grid.Row="1" Margin="0,10,0,0"
+                    IsOpen="{Binding IsStatusOpen, Mode=TwoWay}"
+                    Message="{Binding StatusMessage}"
+                    Severity="{Binding StatusSeverity}"
+                    Title="{Binding StatusTitle}"
+                    IsClosable="True"/>
+
+        <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0,10,0,10">
+            <StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="140"/>
+                        <ColumnDefinition Width="160"/>
+                        <ColumnDefinition Width="170"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <ui:TextBox Grid.Column="0" Margin="0,0,8,0"
+                                PlaceholderText="{loc:Loc SearchServersPlaceholder}" PlaceholderEnabled="True"
+                                Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged, Delay=200}"/>
+                    <ComboBox Grid.Column="1" Margin="0,0,8,0" VerticalAlignment="Center"
+                              ItemsSource="{Binding ProtocolOptions}" SelectedItem="{Binding ProtocolFilter}"
+                              ToolTip="{loc:Loc Protocol}"/>
+                    <ComboBox Grid.Column="2" Margin="0,0,8,0" VerticalAlignment="Center"
+                              ItemsSource="{Binding CountryOptions}" SelectedItem="{Binding CountryFilter}"
+                              ToolTip="{loc:Loc Country}"/>
+                    <ComboBox Grid.Column="3" Margin="0,0,8,0" VerticalAlignment="Center"
+                              ItemsSource="{Binding SourceOptions}" SelectedItem="{Binding SourceFilter}"
+                              ToolTip="{loc:Loc Source}"/>
+                    <CheckBox Grid.Column="4" Content="{loc:Loc FavoritesOnly}" IsChecked="{Binding FavoritesOnly}"
+                              VerticalAlignment="Center"/>
+                </Grid>
+                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                    <TextBlock Text="{loc:Loc SortBy}" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <ComboBox SelectedValue="{Binding SortField, Mode=TwoWay}" SelectedValuePath="Tag" MinWidth="150" Margin="0,0,14,0">
+                        <ComboBoxItem Content="{loc:Loc SortDefault}" Tag="{x:Static vm:ServerSortField.Default}"/>
+                        <ComboBoxItem Content="{loc:Loc SortName}" Tag="{x:Static vm:ServerSortField.Name}"/>
+                        <ComboBoxItem Content="{loc:Loc SortLatency}" Tag="{x:Static vm:ServerSortField.Latency}"/>
+                        <ComboBoxItem Content="{loc:Loc SortCountry}" Tag="{x:Static vm:ServerSortField.Country}"/>
+                        <ComboBoxItem Content="{loc:Loc SortSource}" Tag="{x:Static vm:ServerSortField.Source}"/>
+                        <ComboBoxItem Content="{loc:Loc SortProtocol}" Tag="{x:Static vm:ServerSortField.Protocol}"/>
+                        <ComboBoxItem Content="{loc:Loc SortStatus}" Tag="{x:Static vm:ServerSortField.Status}"/>
+                    </ComboBox>
+                    <CheckBox Content="{loc:Loc SortDescending}" IsChecked="{Binding SortDescending}" VerticalAlignment="Center" Margin="0,0,18,0"/>
+                    <TextBlock Text="{loc:Loc GroupBy}" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <ComboBox SelectedValue="{Binding GroupField, Mode=TwoWay}" SelectedValuePath="Tag" MinWidth="160" Margin="0,0,14,0">
+                        <ComboBoxItem Content="{loc:Loc GroupNone}" Tag="{x:Static vm:ServerGroupField.None}"/>
+                        <ComboBoxItem Content="{loc:Loc GroupCountry}" Tag="{x:Static vm:ServerGroupField.Country}"/>
+                        <ComboBoxItem Content="{loc:Loc GroupSource}" Tag="{x:Static vm:ServerGroupField.Source}"/>
+                    </ComboBox>
+                    <TextBlock Text="{loc:Loc Status}" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <ComboBox SelectedValue="{Binding StatusFilter, Mode=TwoWay}" SelectedValuePath="Tag" MinWidth="150">
+                        <ComboBoxItem Content="{loc:Loc StatusFilterAny}" Tag="{x:Static vm:ServerStatusFilter.Any}"/>
+                        <ComboBoxItem Content="{loc:Loc StatusFilterWorking}" Tag="{x:Static vm:ServerStatusFilter.Working}"/>
+                        <ComboBoxItem Content="{loc:Loc StatusFilterFailed}" Tag="{x:Static vm:ServerStatusFilter.Failed}"/>
+                        <ComboBoxItem Content="{loc:Loc StatusFilterUnchecked}" Tag="{x:Static vm:ServerStatusFilter.Unchecked}"/>
+                    </ComboBox>
+                </StackPanel>
+                <Grid Margin="0,8,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="{Binding ResultSummary}" Style="{StaticResource HintTextStyle}" VerticalAlignment="Center"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button Content="{loc:Loc SelectBestServer}" Command="{Binding SelectBestServerCommand}"
+                                ToolTip="{loc:Loc SelectBestServerHint}" Margin="0,0,8,0"/>
+                        <Button Content="{loc:Loc ResetFilters}" Command="{Binding ResetFiltersCommand}"/>
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <Grid Grid.Row="3">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MinWidth="420"/>
+                <ColumnDefinition Width="360"/>
+            </Grid.ColumnDefinitions>
+
+            <Grid Grid.Column="0">
+                <ListView x:Name="ServersList"
+                          ItemsSource="{Binding GroupedServers}"
+                          SelectedItem="{Binding SelectedServer, Mode=TwoWay}"
+                          IsSynchronizedWithCurrentItem="False"
+                          SelectionMode="Single"
+                          ToolTip="{loc:Loc ServerDoubleClickHint}"
+                          PreviewKeyDown="OnServersListPreviewKeyDown"
+                          Background="Transparent" BorderThickness="0" Padding="0"
+                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                          VirtualizingPanel.IsVirtualizing="True"
+                          VirtualizingPanel.VirtualizationMode="Recycling"
+                          VirtualizingPanel.IsVirtualizingWhenGrouping="True"
+                          ScrollViewer.CanContentScroll="True">
+                    <ListView.GroupStyle>
+                        <GroupStyle>
+                            <GroupStyle.HeaderTemplate>
                                 <DataTemplate>
-                                    <CheckBox IsChecked="{Binding IsFavorite, Mode=OneWay}" HorizontalAlignment="Center"
-                                              Command="{Binding DataContext.ToggleFavoriteCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
-                                              CommandParameter="{Binding .}"/>
+                                    <Border Style="{StaticResource ChipBorderStyle}" HorizontalAlignment="Left" Margin="2,8,0,4" Padding="10,4">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold"/>
+                                            <TextBlock Text="{Binding ItemCount}" Margin="8,0,0,0"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                        </StackPanel>
+                                    </Border>
                                 </DataTemplate>
-                            </GridViewColumn.CellTemplate>
-                        </GridViewColumn>
-                        <GridViewColumn Header="{loc:Loc DisplayName}" DisplayMemberBinding="{Binding DisplayName}" Width="220"/>
-                        <GridViewColumn Header="{loc:Loc Protocol}" DisplayMemberBinding="{Binding Protocol}" Width="100"/>
-                        <GridViewColumn Header="{loc:Loc Status}" Width="110">
-                            <GridViewColumn.CellTemplate>
-                                <DataTemplate>
-                                    <TextBlock Text="{Binding WorkingText}" FontWeight="SemiBold" VerticalAlignment="Center">
+                            </GroupStyle.HeaderTemplate>
+                        </GroupStyle>
+                    </ListView.GroupStyle>
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="{x:Type ListViewItem}">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                            <Setter Property="Padding" Value="0"/>
+                            <Setter Property="Margin" Value="0"/>
+                            <Setter Property="Background" Value="Transparent"/>
+                            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                            <EventSetter Event="MouseDoubleClick" Handler="OnServerDoubleClick"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="{x:Type ListViewItem}">
+                                        <Border x:Name="Card"
+                                                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                                BorderThickness="2" CornerRadius="10" Padding="9,7" Margin="2,3">
+                                            <ContentPresenter/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Card" Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsSelected" Value="True">
+                                                <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0" Style="{StaticResource IconButtonStyle}" Focusable="False"
+                                        Command="{Binding DataContext.ToggleFavoriteCommand, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                        CommandParameter="{Binding .}"
+                                        ToolTip="{loc:Loc Favorites}" VerticalAlignment="Center" Margin="0,0,4,0">
+                                    <ui:SymbolIcon Symbol="Star24" Filled="{Binding IsFavorite, Mode=OneWay}" FontSize="18">
+                                        <ui:SymbolIcon.Style>
+                                            <Style TargetType="{x:Type ui:SymbolIcon}">
+                                                <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsFavorite}" Value="True">
+                                                        <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </ui:SymbolIcon.Style>
+                                    </ui:SymbolIcon>
+                                </Button>
+                                <StackPanel Grid.Column="1" Margin="0,0,8,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <controls:CountryFlag Country="{Binding CountryCode}" Width="24" Height="16" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="14"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                        <Border Margin="8,0,0,0" Padding="6,1" CornerRadius="6" VerticalAlignment="Center"
+                                                Background="{DynamicResource AccentFillColorDefaultBrush}"
+                                                BorderBrush="{DynamicResource AccentFillColorDefaultBrush}" BorderThickness="1"
+                                                Visibility="{Binding IsActive, Converter={StaticResource BoolToVisibility}}">
+                                            <TextBlock Text="{loc:Loc ActiveServerBadge}" FontSize="10" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
+                                        </Border>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                                        <Border Style="{StaticResource ChipBorderStyle}" Margin="0,0,6,0" Padding="6,1">
+                                            <TextBlock Text="{Binding Protocol}" FontSize="11"/>
+                                        </Border>
+                                        <TextBlock Text="{Binding CountryDisplay}" Style="{StaticResource HintTextStyle}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <TextBlock Text="{Binding SourceDisplay}" Style="{StaticResource HintTextStyle}" VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis" MaxWidth="190"/>
+                                    </StackPanel>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding PingText}" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                    <TextBlock Text="{Binding WorkingText}" FontSize="12" HorizontalAlignment="Right" Margin="0,2,0,0">
                                         <TextBlock.Style>
                                             <Style TargetType="{x:Type TextBlock}">
                                                 <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
@@ -88,61 +250,145 @@
                                             </Style>
                                         </TextBlock.Style>
                                     </TextBlock>
-                                </DataTemplate>
-                            </GridViewColumn.CellTemplate>
-                        </GridViewColumn>
-                        <GridViewColumn Header="{loc:Loc Country}" DisplayMemberBinding="{Binding Country}" Width="90"/>
-                        <GridViewColumn Header="{loc:Loc Source}" DisplayMemberBinding="{Binding Source}" Width="130"/>
-                        <GridViewColumn Header="{loc:Loc Ping}" DisplayMemberBinding="{Binding PingText}" Width="150"/>
-                        <GridViewColumn Header="{loc:Loc Speed}" DisplayMemberBinding="{Binding SpeedText}" Width="180"/>
-                        <GridViewColumn Header="{loc:Loc Checks}" DisplayMemberBinding="{Binding ChecksText}" Width="150"/>
-                        <GridViewColumn Header="{loc:Loc LastChecked}" DisplayMemberBinding="{Binding LastCheckedAt}" Width="150"/>
-                        <GridViewColumn Header="{loc:Loc LastSuccess}" DisplayMemberBinding="{Binding LastSuccessAt}" Width="150"/>
-                        <GridViewColumn Header="{loc:Loc LastError}" DisplayMemberBinding="{Binding LastError}" Width="240"/>
-                        <GridViewColumn Header="{loc:Loc RiskBadges}" DisplayMemberBinding="{Binding RiskBadgesText}" Width="200"/>
-                        <GridViewColumn Header="{loc:Loc Enabled}" DisplayMemberBinding="{Binding IsEnabled}" Width="70"/>
-                    </GridView>
-                </ListView.View>
-            </ListView>
+                                </StackPanel>
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
 
-            <StackPanel Orientation="Horizontal" Margin="0,4,0,4">
-                <Button Content="{loc:Loc Disable}" IsEnabled="False" Margin="4" ToolTip="{loc:Loc UnsupportedDisable}"/>
-                <Button Content="{loc:Loc Enable}" IsEnabled="False" Margin="4" ToolTip="{loc:Loc UnsupportedDisable}"/>
-                <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{loc:Loc UnsupportedDisable}"/>
-            </StackPanel>
-
-            <Border BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1" Padding="12" Margin="0,12,0,12" CornerRadius="8">
-                <StackPanel>
-                    <TextBlock FontSize="18" FontWeight="SemiBold" Text="{loc:Loc AddManualServer}"/>
-                    <TextBlock Text="{loc:Loc ManualServerHint}" TextWrapping="Wrap"/>
-                    <TextBlock Text="{loc:Loc WireGuard}" FontWeight="SemiBold" Margin="0,6,0,0"/>
-                    <TextBox Height="140" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
-                             Text="{Binding ManualServerText, UpdateSourceTrigger=PropertyChanged}" Margin="0,6,0,0"/>
-                    <StackPanel Orientation="Horizontal">
-                        <Button Content="{loc:Loc AddManual}" Command="{Binding AddManualCommand}" Margin="4"/>
-                        <Button Content="{loc:Loc ImportClipboard}" Command="{Binding ImportClipboardCommand}" Margin="4"/>
-                        <Button Content="{loc:Loc ImportQrClipboard}" Command="{Binding ImportQrClipboardCommand}" Margin="4"/>
-                        <Button Content="{loc:Loc ImportQrFile}" Click="OnImportQrFileClick" Margin="4"/>
-                        <Button Content="{loc:Loc CustomSource}" Click="OnAddCustomSourceClick" Margin="4"/>
-                    </StackPanel>
+                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24"
+                            Visibility="{Binding IsServerListEmpty, Converter={StaticResource BoolToVisibility}}">
+                    <ui:SymbolIcon Symbol="Server24" FontSize="40" HorizontalAlignment="Center"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                    <TextBlock Text="{loc:Loc NoServersFound}" Style="{StaticResource HintTextStyle}"
+                               Margin="0,10,0,0" TextAlignment="Center" MaxWidth="320"/>
                 </StackPanel>
-            </Border>
+            </Grid>
 
-            <TextBlock Text="{loc:Loc ChecksThisSession}" FontWeight="SemiBold"/>
-            <TextBlock Text="{loc:Loc RatingNotExposed}" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-            <ListView ItemsSource="{Binding SelectedServer.History}" Height="180">
-                <ListView.View>
-                    <GridView>
-                        <GridViewColumn Header="{loc:Loc LastChecked}" DisplayMemberBinding="{Binding CheckedAt}" Width="150"/>
-                        <GridViewColumn Header="{loc:Loc Status}" DisplayMemberBinding="{Binding Success}" Width="80"/>
-                        <GridViewColumn Header="{loc:Loc Ping}" DisplayMemberBinding="{Binding LatencyMs}" Width="80"/>
-                        <GridViewColumn Header="{loc:Loc Jitter}" DisplayMemberBinding="{Binding JitterMs}" Width="90"/>
-                        <GridViewColumn Header="{loc:Loc Download}" DisplayMemberBinding="{Binding DownloadKbps}" Width="120"/>
-                        <GridViewColumn Header="{loc:Loc Upload}" DisplayMemberBinding="{Binding UploadKbps}" Width="120"/>
-                        <GridViewColumn Header="{loc:Loc LastError}" DisplayMemberBinding="{Binding ErrorSanitized}" Width="300"/>
-                    </GridView>
-                </ListView.View>
-            </ListView>
-        </StackPanel>
-    </ScrollViewer>
+            <Border Grid.Column="1" Style="{StaticResource CardBorderStyle}" Margin="12,0,0,0">
+                <Grid>
+                    <TextBlock Text="{loc:Loc SelectServerHint}" Style="{StaticResource HintTextStyle}"
+                               VerticalAlignment="Center" TextAlignment="Center" Margin="16" TextWrapping="Wrap"
+                               Visibility="{Binding NoSelectedServer, Converter={StaticResource BoolToVisibility}}"/>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                  Visibility="{Binding HasSelectedServer, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel>
+                            <TextBlock Text="{loc:Loc ServerDetails}" Style="{StaticResource SectionTitleStyle}"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                <controls:CountryFlag Country="{Binding SelectedServer.CountryCode}" Width="36" Height="24" VerticalAlignment="Top" Margin="0,2,10,0"/>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding SelectedServer.DisplayName}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                        <Border Style="{StaticResource ChipBorderStyle}" Margin="0,0,6,0" Padding="6,1">
+                                            <TextBlock Text="{Binding SelectedServer.Protocol}" FontSize="11"/>
+                                        </Border>
+                                        <Border Padding="6,1" CornerRadius="6" BorderThickness="1"
+                                                Background="{DynamicResource AccentFillColorDefaultBrush}"
+                                                BorderBrush="{DynamicResource AccentFillColorDefaultBrush}"
+                                                Visibility="{Binding SelectedServer.IsActive, Converter={StaticResource BoolToVisibility}}">
+                                            <TextBlock Text="{loc:Loc ActiveServerBadge}" FontSize="10" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextOnFillColorPrimaryBrush}"/>
+                                        </Border>
+                                    </StackPanel>
+                                </StackPanel>
+                            </StackPanel>
+
+                            <StackPanel Orientation="Horizontal" Margin="0,2,0,10">
+                                <Button Content="{loc:Loc Connect}"
+                                        Command="{Binding ConnectServerCommand}"
+                                        CommandParameter="{Binding SelectedServer}"
+                                        Style="{StaticResource PrimaryButtonStyle}"
+                                        Margin="0,0,8,0"/>
+                                <Button Content="{loc:Loc MakeActiveServer}"
+                                        Command="{Binding ActivateSelectedCommand}"
+                                        Visibility="{Binding IsSelectedServerActive, Converter={StaticResource InverseBoolToVisibility}}"/>
+                            </StackPanel>
+
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{loc:Loc Host}" Style="{StaticResource DetailLabelStyle}"/>
+                                <TextBlock Text="{Binding SelectedServer.Endpoint}" Style="{StaticResource DetailValueStyle}"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{loc:Loc Country}" Style="{StaticResource DetailLabelStyle}"/>
+                                <TextBlock Text="{Binding SelectedServer.CountryDisplay}" Style="{StaticResource DetailValueStyle}"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{loc:Loc Source}" Style="{StaticResource DetailLabelStyle}"/>
+                                <TextBlock Text="{Binding SelectedServer.SourceDisplay}" Style="{StaticResource DetailValueStyle}"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{loc:Loc Status}" Style="{StaticResource DetailLabelStyle}"/>
+                                <TextBlock Text="{Binding SelectedServer.WorkingText}" Style="{StaticResource DetailValueStyle}"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{loc:Loc Ping}" Style="{StaticResource DetailLabelStyle}"/>
+                                <TextBlock Text="{Binding SelectedServer.PingText}" Style="{StaticResource DetailValueStyle}"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{loc:Loc Speed}" Style="{StaticResource DetailLabelStyle}"/>
+                                <TextBlock Text="{Binding SelectedServer.SpeedText}" Style="{StaticResource DetailValueStyle}"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{loc:Loc Checks}" Style="{StaticResource DetailLabelStyle}"/>
+                                <TextBlock Text="{Binding SelectedServer.ChecksText}" Style="{StaticResource DetailValueStyle}"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{loc:Loc LastChecked}" Style="{StaticResource DetailLabelStyle}"/>
+                                <TextBlock Text="{Binding SelectedServer.LastCheckedAt, StringFormat={}{0:g}}" Style="{StaticResource DetailValueStyle}"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{loc:Loc LastSuccess}" Style="{StaticResource DetailLabelStyle}"/>
+                                <TextBlock Text="{Binding SelectedServer.LastSuccessAt, StringFormat={}{0:g}}" Style="{StaticResource DetailValueStyle}"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{loc:Loc RiskBadges}" Style="{StaticResource DetailLabelStyle}"/>
+                                <TextBlock Text="{Binding SelectedServer.RiskBadgesText}" Style="{StaticResource DetailValueStyle}"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{loc:Loc LastError}" Style="{StaticResource DetailLabelStyle}"/>
+                                <TextBlock Text="{Binding SelectedServer.LastError}" Style="{StaticResource DetailValueStyle}"
+                                           Foreground="{DynamicResource SystemFillColorCriticalBrush}"/>
+                            </StackPanel>
+
+                            <TextBlock Text="{loc:Loc ChecksThisSession}" Style="{StaticResource SectionTitleStyle}" Margin="0,14,0,4"/>
+                            <TextBlock Text="{loc:Loc HistoryEmpty}" Style="{StaticResource HintTextStyle}"
+                                       Visibility="{Binding SelectedServer.HasHistory, Converter={StaticResource InverseBoolToVisibility}}"/>
+                            <ItemsControl ItemsSource="{Binding SelectedServer.History}"
+                                          Visibility="{Binding SelectedServer.HasHistory, Converter={StaticResource BoolToVisibility}}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource SubtleCardBorderStyle}" Padding="8,6" Margin="0,0,0,5">
+                                            <StackPanel>
+                                                <StackPanel Orientation="Horizontal">
+                                                    <Ellipse Width="8" Height="8" VerticalAlignment="Center" Margin="0,0,6,0">
+                                                        <Ellipse.Style>
+                                                            <Style TargetType="Ellipse">
+                                                                <Setter Property="Fill" Value="{DynamicResource SystemFillColorCriticalBrush}"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding Success}" Value="True">
+                                                                        <Setter Property="Fill" Value="{DynamicResource SystemFillColorSuccessBrush}"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Ellipse.Style>
+                                                    </Ellipse>
+                                                    <TextBlock Text="{Binding CheckedAt, StringFormat={}{0:g}}" FontSize="12" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="{Binding LatencyMs, StringFormat={}{0} ms}" FontSize="12" Margin="8,0,0,0"
+                                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                                    <TextBlock Text="{Binding JitterMs, StringFormat=±{0:0.#} ms}" FontSize="12" Margin="8,0,0,0"
+                                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding ErrorSanitized}" FontSize="11" Margin="14,3,0,0" TextWrapping="Wrap"
+                                                           Foreground="{DynamicResource SystemFillColorCriticalBrush}"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
 </UserControl>

@@ -1,5 +1,8 @@
+using System.ComponentModel;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
+using System.Text.Json;
 using VpnClient.Core.Checking;
 using VpnClient.Core.Models;
 using VpnClient.Core.Persistence;
@@ -27,26 +30,33 @@ public sealed class SingBoxServerChecker(
             recentHistory = await TryGetRecentHistoryAsync(server.Id, cancellationToken).ConfigureAwait(false);
         }
 
+        using var overallTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        overallTimeout.CancelAfter(checkOptions.OverallTimeout);
+        var checkToken = overallTimeout.Token;
+
+        var tcp = new TcpCheckResult { Connected = false };
         var tcpChecked = ServerTransport.UsesTcpHandshake(server.Protocol);
-        var tcp = tcpChecked
-            ? await tcpChecker.CheckAsync(server.Host, server.Port, checkOptions.ConnectTimeout, cancellationToken).ConfigureAwait(false)
-            : new TcpCheckResult { Connected = false };
-        var tcpConnected = tcp.Connected;
-
-        var localPort = GetFreeLoopbackPort();
-        var localProxy = new Uri($"http://127.0.0.1:{localPort}");
-        var temporaryRuntime = Path.Combine(coreOptions.RuntimeDirectory, "probes", Guid.NewGuid().ToString("N"));
-        var rendered = SingBoxConfigRenderer.RenderProbe(server, localPort);
-
+        var tcpConnected = false;
+        string? temporaryRuntime = null;
         ProxyHttpCheckResult? proxy = null;
         ServerProbeQualitySummary? quality = null;
         var failureKind = CheckFailureKind.None;
-        string? error = tcpChecked ? tcp.ErrorSanitized : null;
+        string? error = null;
         double? downloadKbps = null;
         double? uploadKbps = null;
 
         try
         {
+            tcp = tcpChecked
+                ? await tcpChecker.CheckAsync(server.Host, server.Port, checkOptions.ConnectTimeout, checkToken).ConfigureAwait(false)
+                : new TcpCheckResult { Connected = false };
+            tcpConnected = tcp.Connected;
+
+            var localPort = GetFreeLoopbackPort();
+            var localProxy = new Uri($"http://127.0.0.1:{localPort}");
+            temporaryRuntime = Path.Combine(coreOptions.RuntimeDirectory, "probes", Guid.NewGuid().ToString("N"));
+            var rendered = SingBoxConfigRenderer.RenderProbe(server, localPort);
+
             var processOptions = coreOptions with
             {
                 WorkingDirectory = Path.Combine(temporaryRuntime, "work"),
@@ -57,9 +67,9 @@ public sealed class SingBoxServerChecker(
             };
             Directory.CreateDirectory(processOptions.WorkingDirectory);
             await using var core = new SingBoxProcess(processOptions);
-            await core.StartAsync(rendered, requireWintun: false, cancellationToken: cancellationToken).ConfigureAwait(false);
+            await core.StartAsync(rendered, requireWintun: false, cancellationToken: checkToken).ConfigureAwait(false);
 
-            proxy = await WaitForProxyVerificationAsync(localProxy, checkOptions.RequestTimeout, cancellationToken).ConfigureAwait(false);
+            proxy = await WaitForProxyVerificationAsync(core, localProxy, checkOptions.RequestTimeout, checkToken).ConfigureAwait(false);
             var probes = new List<ProxyHttpCheckResult> { proxy };
             for (var index = 1; index < checkOptions.StabilityProbes; index++)
             {
@@ -75,7 +85,7 @@ public sealed class SingBoxServerChecker(
                     checkOptions.VerificationUrl,
                     localProxy,
                     checkOptions.RequestTimeout,
-                    cancellationToken).ConfigureAwait(false);
+                    checkToken).ConfigureAwait(false);
                 probes.Add(probe);
             }
 
@@ -97,7 +107,7 @@ public sealed class SingBoxServerChecker(
                             measuredAt,
                             checkOptions.SpeedRefreshInterval);
                     downloadKbps = cachedDownload
-                        ?? await TryCheckDownloadSpeedAsync(localProxy, cancellationToken).ConfigureAwait(false);
+                        ?? await TryCheckDownloadSpeedAsync(localProxy, checkToken).ConfigureAwait(false);
                 }
 
                 if (checkOptions.CheckUpload && checkOptions.UploadSpeedUrl is not null)
@@ -109,7 +119,7 @@ public sealed class SingBoxServerChecker(
                             measuredAt,
                             checkOptions.SpeedRefreshInterval);
                     uploadKbps = cachedUpload
-                        ?? await TryCheckUploadSpeedAsync(localProxy, cancellationToken).ConfigureAwait(false);
+                        ?? await TryCheckUploadSpeedAsync(localProxy, checkToken).ConfigureAwait(false);
                 }
             }
         }
@@ -117,39 +127,32 @@ public sealed class SingBoxServerChecker(
         {
             throw;
         }
+        catch (OperationCanceledException)
+        {
+            failureKind = CheckFailureKind.Timeout;
+            error = "Server check timed out.";
+        }
         catch (Exception ex)
         {
-            failureKind = ex switch
-            {
-                FileNotFoundException => CheckFailureKind.ProxyUnavailable,
-                NotSupportedException => CheckFailureKind.Unsupported,
-                FormatException => CheckFailureKind.Unsupported,
-                InvalidOperationException => CheckFailureKind.RequestFailed,
-                _ => CheckFailureKind.RequestFailed,
-            };
-            error = ex switch
-            {
-                FileNotFoundException => "sing-box or required runtime file was not found.",
-                NotSupportedException => "Server transport/protocol is not supported.",
-                FormatException => "Invalid server configuration.",
-                InvalidOperationException => "sing-box failed to start or rejected generated configuration.",
-                _ => "Real server check failed.",
-            };
+            (failureKind, error) = ClassifyException(ex);
         }
         finally
         {
-            try
+            if (temporaryRuntime is not null)
             {
-                if (Directory.Exists(temporaryRuntime))
+                try
                 {
-                    Directory.Delete(temporaryRuntime, recursive: true);
+                    if (Directory.Exists(temporaryRuntime))
+                    {
+                        Directory.Delete(temporaryRuntime, recursive: true);
+                    }
                 }
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
             }
         }
 
@@ -190,7 +193,7 @@ public sealed class SingBoxServerChecker(
             HttpStatus = quality?.HttpStatus ?? proxy?.HttpStatus,
             FailureKind = failureKind,
             ErrorSanitized = error,
-        };
+        }.WithoutMetricsOnFailure();
     }
 
     public async Task<IReadOnlyList<CheckResult>> CheckManyAsync(IEnumerable<ServerConfig> servers, CancellationToken cancellationToken = default)
@@ -214,9 +217,10 @@ public sealed class SingBoxServerChecker(
             {
                 throw;
             }
-            catch
+            catch (Exception ex)
             {
-                return CheckResult.Failed(server.Id, CheckFailureKind.RequestFailed, "Real server check failed.", tcpConnected: false);
+                var (failureKind, error) = ClassifyException(ex);
+                return CheckResult.Failed(server.Id, failureKind, error, tcpConnected: false);
             }
             finally
             {
@@ -224,6 +228,31 @@ public sealed class SingBoxServerChecker(
             }
         }).ToList();
         return await Task.WhenAll(tasks).ConfigureAwait(false);
+    }
+
+    private static (CheckFailureKind Kind, string Error) ClassifyException(Exception exception)
+    {
+        static string DetailOr(string? detail, string fallback)
+        {
+            var cleaned = SingBoxProcess.CleanDiagnosticText(detail, 300);
+            return cleaned.Length == 0 ? fallback : cleaned;
+        }
+
+        return exception switch
+        {
+            FileNotFoundException => (CheckFailureKind.ProxyUnavailable, "sing-box or required runtime file was not found."),
+            Win32Exception => (CheckFailureKind.ProxyUnavailable, "sing-box could not be started."),
+            UnauthorizedAccessException => (CheckFailureKind.RequestFailed, "sing-box files or runtime directory are not accessible."),
+            IOException => (CheckFailureKind.RequestFailed, "sing-box runtime files could not be accessed."),
+            TimeoutException timeoutException => (CheckFailureKind.Timeout, DetailOr(timeoutException.Message, "Server check timed out.")),
+            NotSupportedException notSupportedException => (CheckFailureKind.Unsupported, DetailOr(notSupportedException.Message, "Server transport/protocol is not supported.")),
+            ArgumentException argumentException => (CheckFailureKind.Unsupported, "Invalid server configuration: " + DetailOr(argumentException.Message, "missing or invalid server parameter.")),
+            FormatException => (CheckFailureKind.Unsupported, "Invalid server configuration."),
+            JsonException => (CheckFailureKind.Unsupported, "Invalid server configuration."),
+            InvalidOperationException invalidOperationException => (CheckFailureKind.RequestFailed, DetailOr(invalidOperationException.Message, "sing-box failed to start or rejected generated configuration.")),
+            HttpRequestException => (CheckFailureKind.RequestFailed, "HTTP verification request failed."),
+            _ => (CheckFailureKind.RequestFailed, "Real server check failed (" + exception.GetType().Name + ")."),
+        };
     }
 
     private async Task<IReadOnlyList<CheckResult>?> TryGetRecentHistoryAsync(string serverId, CancellationToken cancellationToken)
@@ -306,7 +335,11 @@ public sealed class SingBoxServerChecker(
         }
     }
 
-    private async Task<ProxyHttpCheckResult> WaitForProxyVerificationAsync(Uri localProxy, TimeSpan timeout, CancellationToken cancellationToken)
+    private async Task<ProxyHttpCheckResult> WaitForProxyVerificationAsync(
+        SingBoxProcess core,
+        Uri localProxy,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
     {
         var verificationUrl = checkOptions.VerificationUrl;
         var deadline = DateTimeOffset.UtcNow + timeout + TimeSpan.FromSeconds(3);
@@ -314,6 +347,15 @@ public sealed class SingBoxServerChecker(
         while (DateTimeOffset.UtcNow < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!core.IsRunning)
+            {
+                return new ProxyHttpCheckResult
+                {
+                    FailureKind = CheckFailureKind.ProxyUnavailable,
+                    ErrorSanitized = "sing-box exited before proxy verification.",
+                };
+            }
+
             var remaining = deadline - DateTimeOffset.UtcNow;
             var attempt = remaining < TimeSpan.FromSeconds(3) ? remaining : TimeSpan.FromSeconds(3);
             if (attempt <= TimeSpan.Zero)

@@ -1,10 +1,10 @@
 using System.Collections.ObjectModel;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using VpnClient.Contracts;
 using VpnClient.Core.SplitTunneling;
 using VpnClient.UI.Models;
 using VpnClient.UI.Services;
+using Wpf.Ui.Controls;
 
 namespace VpnClient.UI.ViewModels;
 
@@ -17,7 +17,7 @@ public sealed class SplitTunnelingSnapshot
     public List<SplitTunnelProfile> Profiles { get; init; } = [];
 }
 
-public sealed class ProgramsViewModel : ObservableObject, IAsyncDisposable
+public sealed class ProgramsViewModel : ViewModelBase
 {
     private readonly IpcService _ipc;
     private readonly AppIconService _icons;
@@ -27,7 +27,7 @@ public sealed class ProgramsViewModel : ObservableObject, IAsyncDisposable
     private SplitTunnelProfile? _selectedProfile;
     private string _mode = nameof(SplitTunnelMode.AllThroughVpnExceptSelected);
     private bool _isBusy;
-    private string _statusMessage = string.Empty;
+    private string _renameProfileName = string.Empty;
     private string _appSearchText = string.Empty;
     private string _profileSearchText = string.Empty;
     private string _newProfileName = string.Empty;
@@ -214,10 +214,10 @@ public sealed class ProgramsViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    public string StatusMessage
+    public string RenameProfileName
     {
-        get => _statusMessage;
-        set => SetProperty(ref _statusMessage, IpcService.Sanitize(value) ?? string.Empty);
+        get => _renameProfileName;
+        set => SetProperty(ref _renameProfileName, value);
     }
 
     public string AppSearchText
@@ -371,8 +371,19 @@ public sealed class ProgramsViewModel : ObservableObject, IAsyncDisposable
     public string RuleUpdateMessage
     {
         get => _ruleUpdateMessage;
-        private set => SetProperty(ref _ruleUpdateMessage, value);
+        private set
+        {
+            if (SetProperty(ref _ruleUpdateMessage, value))
+            {
+                OnPropertyChanged(nameof(HasRuleUpdateMessage));
+                OnPropertyChanged(nameof(RuleUpdateSeverity));
+            }
+        }
     }
+
+    public bool HasRuleUpdateMessage => !string.IsNullOrWhiteSpace(RuleUpdateMessage);
+
+    public InfoBarSeverity RuleUpdateSeverity => StructuralRestartWarning ? InfoBarSeverity.Warning : InfoBarSeverity.Success;
 
     public bool StructuralRestartWarning =>
         LastRuleUpdate?.Outcome is SplitTunnelUpdateOutcome.RestartRequired or SplitTunnelUpdateOutcome.RestartedConnectionsReset
@@ -607,6 +618,7 @@ public sealed class ProgramsViewModel : ObservableObject, IAsyncDisposable
         }
 
         await SaveProfileAsync(SelectedProfile with { Name = name.Trim(), UpdatedAt = DateTimeOffset.UtcNow }).ConfigureAwait(true);
+        RenameProfileName = string.Empty;
     }
 
     private async Task AddApplicationAsync(ApplicationInfo? app)
@@ -888,7 +900,7 @@ public sealed class ProgramsViewModel : ObservableObject, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            StatusMessage = ServersError(ex);
+            SetStatus(ServersError(ex), InfoBarSeverity.Error);
         }
     }
 
@@ -1038,11 +1050,11 @@ public sealed class ProgramsViewModel : ObservableObject, IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            StatusMessage = _loc.T("OperationCanceled");
+            SetStatus(_loc.T("OperationCanceled"), InfoBarSeverity.Warning);
         }
         catch (Exception ex)
         {
-            StatusMessage = ServersError(ex);
+            SetStatus(ServersError(ex), InfoBarSeverity.Error);
         }
         finally
         {
@@ -1086,11 +1098,19 @@ public sealed class ProgramsViewModel : ObservableObject, IAsyncDisposable
         ReloadCommand.NotifyCanExecuteChanged();
     }
 
-    public ValueTask DisposeAsync()
+    protected override void OnLanguageChanged()
+    {
+        if (LastRuleUpdate is not null)
+        {
+            ApplyRuleUpdate(LastRuleUpdate);
+        }
+    }
+
+    public override async ValueTask DisposeAsync()
     {
         Cancel();
         _operationCts?.Dispose();
         _operationCts = null;
-        return ValueTask.CompletedTask;
+        await base.DisposeAsync().ConfigureAwait(false);
     }
 }

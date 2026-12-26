@@ -1,218 +1,351 @@
 <UserControl x:Class="VpnClient.UI.Views.ProgramsView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:loc="clr-namespace:VpnClient.UI.Markup"
              xmlns:converters="clr-namespace:VpnClient.UI.Converters"
-             xmlns:vm="clr-namespace:VpnClient.UI.ViewModels"
+             xmlns:loc="clr-namespace:VpnClient.UI.Markup"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
              AllowDrop="True"
              Drop="OnDropExe"
              DragOver="OnDragOver">
     <UserControl.Resources>
         <converters:AppIconConverter x:Key="AppIconConverter"/>
-        <BooleanToVisibilityConverter x:Key="BoolToVisibility"/>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="16">
-            <Border BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1" Padding="12" Margin="0,0,0,12" CornerRadius="8">
-                <StackPanel>
-                    <TextBlock FontSize="22" FontWeight="SemiBold" Text="{loc:Loc Programs}"/>
-                    <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{loc:Loc NoDisconnectForRuleSet}" Margin="0,6,0,0"/>
-                    <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{loc:Loc ProfilesInclBanksDirect}"/>
-                    <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Text="{loc:Loc BanksDirectHint}"/>
-                    <Border BorderBrush="Orange" BorderThickness="1" Padding="8" Margin="0,8,0,0" CornerRadius="4">
-                        <TextBlock TextWrapping="Wrap" Text="{loc:Loc DropExe}"/>
-                    </Border>
-                </StackPanel>
-            </Border>
+    <Grid Margin="20,20,20,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
 
-            <Border BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1" Padding="12" Margin="0,0,0,12" CornerRadius="8">
-                <StackPanel>
+        <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+                <TextBlock Style="{StaticResource PageTitleStyle}" Text="{loc:Loc Programs}"/>
+                <TextBlock Style="{StaticResource PageSubtitleStyle}" Text="{loc:Loc ProgramsSubtitle}"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="{loc:Loc Refresh}" Command="{Binding RefreshCommand}" Margin="0,0,8,0"/>
+                <Button Content="{loc:Loc Cancel}" Command="{Binding CancelCommand}"/>
+            </StackPanel>
+        </Grid>
+
+        <ui:InfoBar Grid.Row="1" Margin="0,10,0,0"
+                    IsOpen="{Binding IsStatusOpen, Mode=TwoWay}"
+                    Message="{Binding StatusMessage}"
+                    Severity="{Binding StatusSeverity}"
+                    Title="{Binding StatusTitle}"
+                    IsClosable="True"/>
+
+        <ScrollViewer Grid.Row="2" Margin="0,8,0,0" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="0,0,4,4">
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource HintTextStyle}" Text="{loc:Loc NoDisconnectForRuleSet}"/>
+                        <TextBlock Style="{StaticResource HintTextStyle}" Text="{loc:Loc ProfilesInclBanksDirect}" Margin="0,2,0,0"/>
+                        <TextBlock Style="{StaticResource HintTextStyle}" Text="{loc:Loc BanksDirectHint}" Margin="0,2,0,0"/>
+                        <Border Style="{StaticResource DropZoneBorderStyle}">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                <ui:SymbolIcon Symbol="ArrowDownload24" FontSize="20" VerticalAlignment="Center" Margin="0,0,10,0"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                <TextBlock Text="{loc:Loc DropExe}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource CardBorderStyle}" Margin="0,10,0,0">
                     <CheckBox Content="{loc:Loc SplitMaster}" IsChecked="{Binding IsEnabled, Mode=OneWay}"
-                              Click="OnSplitEnabledClick"/>
-                </StackPanel>
-            </Border>
+                              Click="OnSplitEnabledClick" FontWeight="SemiBold"/>
+                </Border>
 
-            <Grid Margin="0,0,0,12">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" Margin="0,0,8,0">
-                    <TextBlock Text="{loc:Loc Profile}" FontWeight="SemiBold"/>
-                    <TextBox Text="{Binding ProfileSearchText, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,4"/>
-                    <ListView ItemsSource="{Binding FilteredProfiles}" Height="180" x:Name="ProfilesList"
-                              SelectionChanged="OnProfileSelected">
-                        <ListView.ItemTemplate>
-                            <DataTemplate>
-                                <StackPanel>
-                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold"/>
-                                    <TextBlock Text="{Binding Description}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
-                                    <TextBlock Text="{Binding Mode}"/>
-                                </StackPanel>
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
-                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-                        <TextBox Width="180" Text="{Binding NewProfileName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,4,0"/>
-                        <Button Content="{loc:Loc CreateProfile}" Command="{Binding CreateProfileCommand}" Margin="2"/>
-                        <Button Content="{loc:Loc CloneProfile}" Command="{Binding CloneProfileCommand}" Margin="2"/>
-                        <Button Content="{loc:Loc DeleteProfile}" Command="{Binding DeleteProfileCommand}" Margin="2"/>
-                    </StackPanel>
-                    <Button Content="{loc:Loc SaveProfile}" Command="{Binding SaveProfileCommand}" Margin="2,4,0,0"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
-                        <TextBox Width="180" Text="{Binding NewProfileName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,4,0"/>
-                        <Button Content="{loc:Loc EditRule}" Click="OnRenameProfileClick" Margin="4"/>
-                    </StackPanel>
-                </StackPanel>
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
 
-                <StackPanel Grid.Column="1" Margin="8,0,0,0">
-                    <TextBlock Text="{loc:Loc SelectedProfileName}" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding SelectedProfileName}" FontSize="18" Margin="0,4"/>
-                    <ComboBox ItemsSource="{Binding Modes}" SelectedItem="{Binding Mode, UpdateSourceTrigger=PropertyChanged}" Margin="0,4"/>
-                    <Button Content="{loc:Loc Save}" Margin="0,4,0,0" Click="OnApplyModeClick"/>
-                    <CheckBox Content="{loc:Loc LanBypass}" IsChecked="{Binding LanBypass, Mode=OneWay}" Margin="0,8,0,0" Click="OnLanBypassClick"/>
-                    <CheckBox Content="{loc:Loc IncludeKnownHelpers}" IsChecked="{Binding IncludeKnownHelpers, Mode=OneWay}"
-                              Click="OnIncludeKnownHelpersClick" Margin="0,4,0,0"/>
-                    <TextBlock Text="{Binding RuleUpdateMessage}" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,8,0,0"/>
-                    <Border BorderBrush="Orange" BorderThickness="1" Padding="8" Margin="0,8,0,0"
-                            Visibility="{Binding StructuralRestartWarning, Converter={StaticResource BoolToVisibility}}">
-                        <TextBlock TextWrapping="Wrap" Text="{Binding RuleUpdateMessage}"/>
+                    <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Margin="0,0,6,0">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="{loc:Loc Profile}"/>
+                            <ui:TextBox PlaceholderText="{loc:Loc SearchProfilesPlaceholder}" PlaceholderEnabled="True"
+                                        Text="{Binding ProfileSearchText, UpdateSourceTrigger=PropertyChanged}"
+                                        Margin="0,0,0,6"/>
+                            <ListView x:Name="ProfilesList" ItemsSource="{Binding FilteredProfiles}"
+                                      SelectedItem="{Binding SelectedProfile, Mode=OneWay}"
+                                      SelectionChanged="OnProfileSelected"
+                                      Height="190" Background="Transparent" BorderThickness="0"
+                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListView.ItemContainerStyle>
+                                    <Style TargetType="{x:Type ListViewItem}">
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        <Setter Property="Padding" Value="8,6"/>
+                                    </Style>
+                                </ListView.ItemContainerStyle>
+                                <ListView.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding Description}" Style="{StaticResource HintTextStyle}" Margin="0,2,0,0"/>
+                                            <TextBlock Text="{Binding Mode}" FontSize="11"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+
+                            <Grid Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ui:TextBox Grid.Column="0" Margin="0,0,6,0"
+                                            PlaceholderText="{loc:Loc ProfileNamePlaceholder}" PlaceholderEnabled="True"
+                                            Text="{Binding NewProfileName, UpdateSourceTrigger=PropertyChanged}"/>
+                                <Button Grid.Column="1" Content="{loc:Loc CreateProfile}" Command="{Binding CreateProfileCommand}" Margin="0,0,4,0"/>
+                                <Button Grid.Column="2" Content="{loc:Loc CloneProfile}" Command="{Binding CloneProfileCommand}" Margin="0,0,4,0"/>
+                                <Button Grid.Column="3" Content="{loc:Loc DeleteProfile}" Command="{Binding DeleteProfileCommand}"/>
+                            </Grid>
+
+                            <Grid Margin="0,6,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ui:TextBox Grid.Column="0" Margin="0,0,6,0"
+                                            PlaceholderText="{loc:Loc RenameProfilePlaceholder}" PlaceholderEnabled="True"
+                                            Text="{Binding RenameProfileName, UpdateSourceTrigger=PropertyChanged}"/>
+                                <Button Grid.Column="1" Content="{loc:Loc RenameProfile}" Click="OnRenameProfileClick"/>
+                            </Grid>
+
+                            <Button Content="{loc:Loc SaveProfile}" Command="{Binding SaveProfileCommand}"
+                                    HorizontalAlignment="Left" Margin="0,8,0,0"/>
+                        </StackPanel>
                     </Border>
-                </StackPanel>
-            </Grid>
 
-            <TextBlock FontSize="18" FontWeight="SemiBold" Text="{loc:Loc ProfileRules}" Margin="0,8,4,4"/>
+                    <Border Grid.Column="1" Style="{StaticResource CardBorderStyle}" Margin="6,0,0,0">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="{loc:Loc SelectedProfileName}"/>
+                            <TextBlock Text="{Binding SelectedProfileName}" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,8"
+                                       TextTrimming="CharacterEllipsis"/>
 
-            <GroupBox Header="{loc:Loc Apps}" Padding="8" Margin="0,4,0,12">
-                <StackPanel>
-                    <Grid>
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                        <ComboBox Grid.Column="0" ItemsSource="{Binding MatchTypes}" SelectedItem="{Binding RuleMatchType}" Margin="0,0,4,4"/>
-                        <TextBox Grid.Column="1" Text="{Binding RuleValue, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,4"/>
-                    </Grid>
-                    <StackPanel Orientation="Horizontal">
-                        <TextBox Width="220" Text="{Binding RuleDisplayName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,4,4"/>
-                        <Button Content="{loc:Loc AddRule}" Command="{Binding AddRuleCommand}" Margin="4"/>
-                    </StackPanel>
-                    <ListView x:Name="ProfileAppsList" ItemsSource="{Binding ProfileApps}" Height="240" Margin="0,8,0,0">
-                        <ListView.View>
-                            <GridView>
-                                <GridViewColumn Header="{loc:Loc MatchType}" DisplayMemberBinding="{Binding MatchType}" Width="120"/>
-                                <GridViewColumn Header="{loc:Loc Value}" DisplayMemberBinding="{Binding Value}" Width="300"/>
-                                <GridViewColumn Header="{loc:Loc DisplayName}" DisplayMemberBinding="{Binding DisplayName}" Width="180"/>
-                                <GridViewColumn Header="{loc:Loc Publisher}" DisplayMemberBinding="{Binding Publisher}" Width="160"/>
-                                <GridViewColumn Header="{loc:Loc PackageId}" DisplayMemberBinding="{Binding PackageId}" Width="160"/>
-                                <GridViewColumn Header="{loc:Loc Helpers}" DisplayMemberBinding="{Binding HelperProcesses.Count}" Width="80"/>
-                            </GridView>
-                        </ListView.View>
-                    </ListView>
-                    <StackPanel Orientation="Horizontal">
-                        <Button Content="{loc:Loc EditRule}" Click="OnEditRuleClick" Margin="4"/>
-                        <Button Content="{loc:Loc RemoveRule}" Margin="4" Click="OnRemoveRuleClick"/>
-                    </StackPanel>
-                </StackPanel>
-            </GroupBox>
+                            <TextBlock Style="{StaticResource FieldLabelStyle}" Text="{loc:Loc Mode}"/>
+                            <ComboBox SelectedValue="{Binding Mode, UpdateSourceTrigger=PropertyChanged}" SelectedValuePath="Tag"
+                                      HorizontalAlignment="Left" MinWidth="280" Margin="0,0,0,8">
+                                <ComboBoxItem Content="{loc:Loc OnlySelectedThroughVpn}" Tag="OnlySelectedThroughVpn"/>
+                                <ComboBoxItem Content="{loc:Loc AllThroughVpnExceptSelected}" Tag="AllThroughVpnExceptSelected"/>
+                            </ComboBox>
 
-            <Grid Margin="0,0,0,12">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                <GroupBox Grid.Column="0" Header="{loc:Loc Domains}" Padding="8" Margin="0,0,4,0">
-                    <StackPanel>
-                        <ComboBox ItemsSource="{Binding DomainTypes}" SelectedItem="{Binding DomainType}" Margin="0,0,0,4"/>
-                        <StackPanel Orientation="Horizontal">
-                            <TextBox Width="240" Text="{Binding DomainValue, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,4,4"/>
-                            <Button Content="{loc:Loc AddDomain}" Command="{Binding AddDomainCommand}" Margin="4"/>
+                            <CheckBox Content="{loc:Loc LanBypass}" IsChecked="{Binding LanBypass, Mode=OneWay}"
+                                      Click="OnLanBypassClick" Margin="0,4"/>
+                            <CheckBox Content="{loc:Loc IncludeKnownHelpers}" IsChecked="{Binding IncludeKnownHelpers, Mode=OneWay}"
+                                      Click="OnIncludeKnownHelpersClick" Margin="0,4"/>
+
+                            <Button Content="{loc:Loc Save}" Click="OnApplyModeClick" HorizontalAlignment="Left" Margin="0,8,0,0"/>
+
+                            <ui:InfoBar Margin="0,12,0,0"
+                                        IsOpen="{Binding HasRuleUpdateMessage, Mode=OneWay}"
+                                        Message="{Binding RuleUpdateMessage}"
+                                        Severity="{Binding RuleUpdateSeverity}"
+                                        Title="{loc:Loc RuleUpdateResult}"/>
                         </StackPanel>
-                        <ListView ItemsSource="{Binding ProfileDomains}" Height="180" x:Name="DomainsList">
-                            <ListView.ItemTemplate>
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="{Binding Type}" Width="120"/>
-                                        <TextBlock Text="{Binding Value}"/>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </ListView.ItemTemplate>
+                    </Border>
+                </Grid>
+
+                <TextBlock Style="{StaticResource SectionTitleStyle}" Margin="0,16,0,8" Text="{loc:Loc ProfileRules}"/>
+
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource SectionTitleStyle}" Text="{loc:Loc Apps}"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="170"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ComboBox Grid.Column="0" SelectedValue="{Binding RuleMatchType, Mode=TwoWay}" SelectedValuePath="Tag" Margin="0,0,8,0">
+                                <ComboBoxItem Content="{loc:Loc ProcessName}" Tag="ProcessName"/>
+                                <ComboBoxItem Content="{loc:Loc ProcessPath}" Tag="ProcessPath"/>
+                                <ComboBoxItem Content="{loc:Loc ProcessPathRegex}" Tag="ProcessPathRegex"/>
+                            </ComboBox>
+                            <ui:TextBox Grid.Column="1" Margin="0,0,8,0"
+                                        PlaceholderText="{loc:Loc RuleValuePlaceholder}" PlaceholderEnabled="True"
+                                        Text="{Binding RuleValue, UpdateSourceTrigger=PropertyChanged}"/>
+                            <Button Grid.Column="2" Content="{loc:Loc AddRule}" Command="{Binding AddRuleCommand}"/>
+                        </Grid>
+                        <Grid Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ui:TextBox Grid.Column="0" Margin="0,0,8,0"
+                                        PlaceholderText="{loc:Loc RuleDisplayNamePlaceholder}" PlaceholderEnabled="True"
+                                        Text="{Binding RuleDisplayName, UpdateSourceTrigger=PropertyChanged}"/>
+                        </Grid>
+
+                        <ListView x:Name="ProfileAppsList" ItemsSource="{Binding ProfileApps}" Height="220" Margin="0,8,0,0"
+                                  Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Auto">
+                            <ListView.View>
+                                <GridView>
+                                    <GridViewColumn Header="{loc:Loc MatchType}" DisplayMemberBinding="{Binding MatchType}" Width="120"/>
+                                    <GridViewColumn Header="{loc:Loc Value}" DisplayMemberBinding="{Binding Value}" Width="280"/>
+                                    <GridViewColumn Header="{loc:Loc DisplayName}" DisplayMemberBinding="{Binding DisplayName}" Width="170"/>
+                                    <GridViewColumn Header="{loc:Loc Publisher}" DisplayMemberBinding="{Binding Publisher}" Width="150"/>
+                                    <GridViewColumn Header="{loc:Loc PackageId}" DisplayMemberBinding="{Binding PackageId}" Width="150"/>
+                                    <GridViewColumn Header="{loc:Loc Helpers}" DisplayMemberBinding="{Binding HelperProcesses.Count}" Width="70"/>
+                                </GridView>
+                            </ListView.View>
                         </ListView>
-                        <Button Content="{loc:Loc RemoveDomain}" Click="OnRemoveDomainClick"/>
-                    </StackPanel>
-                </GroupBox>
-
-                <GroupBox Grid.Column="1" Header="{loc:Loc IpCidrs}" Padding="8" Margin="4,0,0,0">
-                    <StackPanel>
-                        <StackPanel Orientation="Horizontal">
-                            <TextBox Width="240" Text="{Binding IpValue, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,4,4"/>
-                            <Button Content="{loc:Loc AddIp}" Command="{Binding AddIpCommand}" Margin="4"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                            <Button Content="{loc:Loc EditRule}" Click="OnEditRuleClick" Margin="0,0,8,0"/>
+                            <Button Content="{loc:Loc RemoveRule}" Click="OnRemoveRuleClick"/>
                         </StackPanel>
-                        <ListBox x:Name="IpList" ItemsSource="{Binding ProfileIpCidrs}" Height="180"/>
-                        <Button Content="{loc:Loc RemoveIp}" Click="OnRemoveIpClick"/>
                     </StackPanel>
-                </GroupBox>
-            </Grid>
+                </Border>
 
-            <Border BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1" Padding="12" Margin="0,0,0,12" CornerRadius="8">
-                <StackPanel>
-                    <TextBlock FontSize="18" FontWeight="SemiBold" Text="{loc:Loc ManualAdd}"/>
-                    <TextBlock TextWrapping="Wrap" Text="{loc:Loc ManualAddHint}"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
-                        <TextBox Width="420" Text="{Binding ManualExePath, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,4,0"/>
-                        <Button Content="{loc:Loc ManualAdd}" Click="OnChooseExeClick" Margin="4"/>
-                        <Button Content="{loc:Loc AddRule}" Command="{Binding AddManualAppCommand}" Margin="4"/>
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Margin="0,0,6,0">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="{loc:Loc Domains}"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="170"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ComboBox Grid.Column="0" SelectedValue="{Binding DomainType, Mode=TwoWay}" SelectedValuePath="Tag" Margin="0,0,8,0">
+                                    <ComboBoxItem Content="{loc:Loc Domain}" Tag="Domain"/>
+                                    <ComboBoxItem Content="{loc:Loc DomainSuffix}" Tag="DomainSuffix"/>
+                                    <ComboBoxItem Content="{loc:Loc DomainKeyword}" Tag="DomainKeyword"/>
+                                    <ComboBoxItem Content="{loc:Loc DomainRegex}" Tag="DomainRegex"/>
+                                </ComboBox>
+                                <ui:TextBox Grid.Column="1" Margin="0,0,8,0"
+                                            PlaceholderText="{loc:Loc DomainValue}" PlaceholderEnabled="True"
+                                            Text="{Binding DomainValue, UpdateSourceTrigger=PropertyChanged}"/>
+                                <Button Grid.Column="2" Content="{loc:Loc AddDomain}" Command="{Binding AddDomainCommand}"/>
+                            </Grid>
+                            <ListView x:Name="DomainsList" ItemsSource="{Binding ProfileDomains}" Height="180" Margin="0,8,0,0"
+                                      Background="Transparent" BorderThickness="0"
+                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListView.ItemContainerStyle>
+                                    <Style TargetType="{x:Type ListViewItem}">
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        <Setter Property="Padding" Value="6,4"/>
+                                    </Style>
+                                </ListView.ItemContainerStyle>
+                                <ListView.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Border Style="{StaticResource ChipBorderStyle}" Margin="0,0,8,0">
+                                                <TextBlock Text="{Binding Type}" FontSize="11"/>
+                                            </Border>
+                                            <TextBlock Text="{Binding Value}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                            <Button Content="{loc:Loc RemoveDomain}" Click="OnRemoveDomainClick" HorizontalAlignment="Left" Margin="0,8,0,0"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Grid.Column="1" Style="{StaticResource CardBorderStyle}" Margin="6,0,0,0">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="{loc:Loc IpCidrs}"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ui:TextBox Grid.Column="0" Margin="0,0,8,0"
+                                            PlaceholderText="{loc:Loc IpValue}" PlaceholderEnabled="True"
+                                            Text="{Binding IpValue, UpdateSourceTrigger=PropertyChanged}"/>
+                                <Button Grid.Column="1" Content="{loc:Loc AddIp}" Command="{Binding AddIpCommand}"/>
+                            </Grid>
+                            <ListBox x:Name="IpList" ItemsSource="{Binding ProfileIpCidrs}" Height="186" Margin="0,8,0,0"
+                                     Background="Transparent" BorderThickness="0"/>
+                            <Button Content="{loc:Loc RemoveIp}" Click="OnRemoveIpClick" HorizontalAlignment="Left" Margin="0,8,0,0"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <Border Style="{StaticResource CardBorderStyle}" Margin="0,10,0,0">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource SectionTitleStyle}" Text="{loc:Loc ManualAdd}"/>
+                        <TextBlock Style="{StaticResource HintTextStyle}" Text="{loc:Loc ManualAddHint}"/>
+                        <Grid Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ui:TextBox Grid.Column="0" Margin="0,0,8,0"
+                                        PlaceholderText="{loc:Loc ExePathPlaceholder}" PlaceholderEnabled="True"
+                                        Text="{Binding ManualExePath, UpdateSourceTrigger=PropertyChanged}"/>
+                            <Button Grid.Column="1" Content="{loc:Loc ManualAdd}" Click="OnChooseExeClick" Margin="0,0,8,0"/>
+                            <Button Grid.Column="2" Content="{loc:Loc AddRule}" Command="{Binding AddManualAppCommand}"/>
+                        </Grid>
                     </StackPanel>
-                </StackPanel>
-            </Border>
+                </Border>
 
-            <Border BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1" Padding="12" Margin="0,0,0,12" CornerRadius="8">
-                <StackPanel>
-                    <TextBlock FontSize="18" FontWeight="SemiBold" Text="{loc:Loc Apps}"/>
-                    <Grid Margin="0,6,0,4">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="140"/></Grid.ColumnDefinitions>
-                        <TextBox Grid.Column="0" Text="{Binding AppSearchText, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,4,0"/>
-                        <ComboBox Grid.Column="1" ItemsSource="{Binding DiscoveryFilters}" SelectedItem="{Binding AppDiscoveryFilter}"/>
-                    </Grid>
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                        <Button Content="{loc:Loc Refresh}" Command="{Binding RefreshAppsCommand}" Margin="4"/>
-                        <Button Content="{loc:Loc AddRule}" Click="OnAddSelectedAppClick" Margin="4"/>
-                        <TextBlock Text="{loc:Loc RunningApps}" Margin="8,4,0,0"/>
-                        <TextBlock Text="{loc:Loc InstalledApps}" Margin="8,4,0,0"/>
-                        <TextBlock Text="{loc:Loc PackagedApps}" Margin="8,4,0,0"/>
+                <Border Style="{StaticResource CardBorderStyle}" Margin="0,10,0,0">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource SectionTitleStyle}" Text="{loc:Loc Apps}"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="190"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ui:TextBox Grid.Column="0" Margin="0,0,8,0"
+                                        PlaceholderText="{loc:Loc SearchAppsPlaceholder}" PlaceholderEnabled="True"
+                                        Text="{Binding AppSearchText, UpdateSourceTrigger=PropertyChanged}"/>
+                            <ComboBox Grid.Column="1" SelectedValue="{Binding AppDiscoveryFilter, Mode=TwoWay}" SelectedValuePath="Tag" Margin="0,0,8,0">
+                                <ComboBoxItem Content="{loc:Loc AllApps}" Tag="All"/>
+                                <ComboBoxItem Content="{loc:Loc RunningApps}" Tag="Running"/>
+                                <ComboBoxItem Content="{loc:Loc InstalledApps}" Tag="Installed"/>
+                                <ComboBoxItem Content="{loc:Loc PackagedApps}" Tag="Packaged"/>
+                            </ComboBox>
+                            <Button Grid.Column="2" Content="{loc:Loc Refresh}" Command="{Binding RefreshAppsCommand}" Margin="0,0,8,0"/>
+                            <Button Grid.Column="3" Content="{loc:Loc AddRule}" Click="OnAddSelectedAppClick"/>
+                        </Grid>
+
+                        <ListView x:Name="AppsList" ItemsSource="{Binding FilteredApplications}" Height="340" Margin="0,8,0,0"
+                                  SelectedItem="{Binding SelectedApplication, Mode=TwoWay}"
+                                  Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Auto">
+                            <ListView.View>
+                                <GridView>
+                                    <GridViewColumn Header="" Width="36">
+                                        <GridViewColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <Image Width="24" Height="24" Source="{Binding ., Converter={StaticResource AppIconConverter}}"/>
+                                            </DataTemplate>
+                                        </GridViewColumn.CellTemplate>
+                                    </GridViewColumn>
+                                    <GridViewColumn Header="{loc:Loc DisplayName}" DisplayMemberBinding="{Binding DisplayName}" Width="200"/>
+                                    <GridViewColumn Header="{loc:Loc ProcessName}" DisplayMemberBinding="{Binding ProcessName}" Width="140"/>
+                                    <GridViewColumn Header="{loc:Loc ExePath}" DisplayMemberBinding="{Binding ExePath}" Width="280"/>
+                                    <GridViewColumn Header="{loc:Loc Publisher}" DisplayMemberBinding="{Binding Publisher}" Width="160"/>
+                                    <GridViewColumn Header="{loc:Loc PackageId}" DisplayMemberBinding="{Binding PackageId}" Width="160"/>
+                                    <GridViewColumn Header="{loc:Loc PackageFamilyName}" DisplayMemberBinding="{Binding PackageFamilyName}" Width="160"/>
+                                    <GridViewColumn Header="{loc:Loc PackageFullName}" DisplayMemberBinding="{Binding PackageFullName}" Width="220"/>
+                                    <GridViewColumn Header="{loc:Loc AppUserModelId}" DisplayMemberBinding="{Binding AppUserModelId}" Width="200"/>
+                                </GridView>
+                            </ListView.View>
+                        </ListView>
                     </StackPanel>
-                    <ListView x:Name="AppsList" ItemsSource="{Binding FilteredApplications}" Height="360">
-                        <ListView.View>
-                            <GridView>
-                                <GridViewColumn Header="" Width="32">
-                                    <GridViewColumn.CellTemplate>
-                                        <DataTemplate>
-                                            <Image Width="24" Height="24" Source="{Binding ., Converter={StaticResource AppIconConverter}}"/>
-                                        </DataTemplate>
-                                    </GridViewColumn.CellTemplate>
-                                </GridViewColumn>
-                                <GridViewColumn Header="{loc:Loc DisplayName}" DisplayMemberBinding="{Binding DisplayName}" Width="220"/>
-                                <GridViewColumn Header="{loc:Loc ProcessName}" DisplayMemberBinding="{Binding ProcessName}" Width="150"/>
-                                <GridViewColumn Header="{loc:Loc ExePath}" DisplayMemberBinding="{Binding ExePath}" Width="300"/>
-                                <GridViewColumn Header="{loc:Loc Publisher}" DisplayMemberBinding="{Binding Publisher}" Width="180"/>
-                                <GridViewColumn Header="{loc:Loc PackageId}" DisplayMemberBinding="{Binding PackageId}" Width="180"/>
-                                <GridViewColumn Header="{loc:Loc PackageFamilyName}" DisplayMemberBinding="{Binding PackageFamilyName}" Width="180"/>
-                                <GridViewColumn Header="{loc:Loc PackageFullName}" DisplayMemberBinding="{Binding PackageFullName}" Width="240"/>
-                                <GridViewColumn Header="{loc:Loc AppUserModelId}" DisplayMemberBinding="{Binding AppUserModelId}" Width="220"/>
-                            </GridView>
-                        </ListView.View>
-                    </ListView>
-                </StackPanel>
-            </Border>
-
-            <Border BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1" Padding="12" CornerRadius="8">
-                <StackPanel>
-                    <TextBlock FontWeight="SemiBold" Text="{loc:Loc RuleUpdateResult}"/>
-                    <TextBlock Text="{Binding LastRuleUpdate.Outcome, Mode=OneWay}" />
-                    <TextBlock Text="{Binding LastRuleUpdate.ExistingConnectionsPreserved, Mode=OneWay}" />
-                    <TextBlock Text="{Binding RuleUpdateMessage, Mode=OneWay}" TextWrapping="Wrap"/>
-                    <TextBlock Text="{loc:Loc RuleSetOnlyNoRestart}" TextWrapping="Wrap"/>
-                    <TextBlock Text="{loc:Loc RestartRequired}" TextWrapping="Wrap"/>
-                    <TextBlock Text="{loc:Loc RestartedConnectionsReset}" TextWrapping="Wrap"/>
-                    <TextBlock Text="{loc:Loc NotConnected}" TextWrapping="Wrap"/>
-                </StackPanel>
-            </Border>
-        </StackPanel>
-    </ScrollViewer>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
 </UserControl>
-

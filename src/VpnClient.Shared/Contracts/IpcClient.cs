@@ -6,6 +6,8 @@ namespace VpnClient.Contracts;
 
 public sealed class IpcClient
 {
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
+
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
     private readonly string _pipeName;
 
@@ -39,17 +41,36 @@ public sealed class IpcClient
             Timestamp = DateTimeOffset.UtcNow,
         };
 
+        var effectiveTimeout = timeout ?? DefaultTimeout;
+        if (effectiveTimeout != Timeout.InfiniteTimeSpan && effectiveTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be positive or Timeout.InfiniteTimeSpan.");
+        }
+
         await using var pipe = new NamedPipeClientStream(
             ".",
             _pipeName,
             PipeDirection.InOut,
             PipeOptions.Asynchronous);
         using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutSource.CancelAfter(timeout ?? TimeSpan.FromSeconds(30));
-        await pipe.ConnectAsync(timeoutSource.Token).ConfigureAwait(false);
-        await PipeFraming.WriteMessageAsync(pipe, request, timeoutSource.Token).ConfigureAwait(false);
-        var response = await PipeFraming.ReadMessageAsync<IpcResponse>(pipe, timeoutSource.Token).ConfigureAwait(false)
-            ?? throw new EndOfStreamException("Service closed IPC pipe.");
+        if (effectiveTimeout != Timeout.InfiniteTimeSpan)
+        {
+            timeoutSource.CancelAfter(effectiveTimeout);
+        }
+
+        IpcResponse response;
+        try
+        {
+            await pipe.ConnectAsync(timeoutSource.Token).ConfigureAwait(false);
+            await PipeFraming.WriteMessageAsync(pipe, request, timeoutSource.Token).ConfigureAwait(false);
+            response = await PipeFraming.ReadMessageAsync<IpcResponse>(pipe, timeoutSource.Token).ConfigureAwait(false)
+                ?? throw new EndOfStreamException("Service closed IPC pipe.");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeoutSource.IsCancellationRequested)
+        {
+            throw new IpcTimeoutException(command, effectiveTimeout);
+        }
+
         if (!string.Equals(response.Id, id, StringComparison.Ordinal) && response.Ok)
         {
             throw new InvalidDataException("IPC response id mismatch.");

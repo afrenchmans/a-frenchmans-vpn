@@ -17,6 +17,11 @@ public sealed class LocalizationTests
         Assert.Contains("Autostart", keys);
         Assert.Contains("KillSwitchDescription", keys);
         Assert.Contains("DisconnectPending", keys);
+        Assert.Contains("QuickServerHint", keys);
+        Assert.Contains("OperationTimedOut", keys);
+        Assert.Contains("CheckingServer", keys);
+        Assert.Contains("CheckingServers", keys);
+        Assert.Equal(404, keys.Count);
 
         var expected = ru.Keys.Order(StringComparer.OrdinalIgnoreCase).ToArray();
         Assert.Equal(expected, en.Keys.Order(StringComparer.OrdinalIgnoreCase));

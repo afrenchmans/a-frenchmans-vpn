@@ -142,6 +142,9 @@ public sealed partial class IpcServer(
             await using (pipe.ConfigureAwait(false))
             {
                 string requestId = string.Empty;
+                using var monitorCts = new CancellationTokenSource();
+                using var operationCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                Task? disconnectMonitor = null;
                 try
                 {
                     var request = await PipeFraming.ReadMessageAsync<IpcRequest>(pipe, cancellationToken).ConfigureAwait(false);
@@ -169,12 +172,24 @@ public sealed partial class IpcServer(
                         return;
                     }
 
-                    var response = await connectionManager.ExecuteAsync(request with { Id = requestId }, cancellationToken).ConfigureAwait(false);
+                    // Since the client waits for a single response on this pipe, a pending read only
+                    // completes when the client disconnects or cancels. Propagate that as cancellation
+                    // so long checks/connects stop holding the check gate or a tunnel slot.
+                    disconnectMonitor = MonitorClientDisconnectAsync(pipe, operationCts, monitorCts.Token);
+                    var response = await connectionManager.ExecuteAsync(request with { Id = requestId }, operationCts.Token).ConfigureAwait(false);
                     await PipeFraming.WriteMessageAsync(pipe, response, cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     throw;
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && operationCts.IsCancellationRequested)
+                {
+                    // The client disconnected or canceled the request; nothing left to answer.
+                }
+                catch (Exception ex) when (operationCts.IsCancellationRequested && (ex is IOException or ObjectDisposedException or InvalidOperationException))
+                {
+                    // The client canceled and closed the pipe while the response was being written.
                 }
                 catch (Exception ex)
                 {
@@ -193,6 +208,21 @@ public sealed partial class IpcServer(
                         // Client disconnected.
                     }
                 }
+                finally
+                {
+                    monitorCts.Cancel();
+                    if (disconnectMonitor is not null)
+                    {
+                        try
+                        {
+                            await disconnectMonitor.WaitAsync(TimeSpan.FromSeconds(2), CancellationToken.None).ConfigureAwait(false);
+                        }
+                        catch
+                        {
+                            // Pipe disposal below completes any pending read.
+                        }
+                    }
+                }
             }
         }
         finally
@@ -205,6 +235,41 @@ public sealed partial class IpcServer(
     {
         var response = IpcResponse.Failure(id, errorCode, SensitiveDataSanitizer.Sanitize(message));
         await PipeFraming.WriteMessageAsync(pipe, response, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task MonitorClientDisconnectAsync(
+        NamedPipeServerStream pipe,
+        CancellationTokenSource operationCts,
+        CancellationToken monitorToken)
+    {
+        var buffer = new byte[1];
+        try
+        {
+            while (!monitorToken.IsCancellationRequested)
+            {
+                var read = await pipe.ReadAsync(buffer.AsMemory(), monitorToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (monitorToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            // Pipe closed or broken before the response was delivered.
+        }
+
+        try
+        {
+            operationCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     [LoggerMessage(EventId = 3001, Level = LogLevel.Error, Message = "Named-pipe server cycle failed: {ErrorType}")]

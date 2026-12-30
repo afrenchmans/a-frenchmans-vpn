@@ -150,6 +150,9 @@ try
     var serverAutoCheckOptions = new ServerAutoCheckOptions
     {
         Enabled = ReadBoolean(configuration["Vpn:AutoCheck:Enabled"], fallback: true),
+        RemoveFailedServers = ReadBoolean(configuration["Vpn:AutoCheck:RemoveFailedServers"], fallback: true),
+        KeepFavorites = ReadBoolean(configuration["Vpn:AutoCheck:KeepFavorites"], fallback: true),
+        KeepManual = ReadBoolean(configuration["Vpn:AutoCheck:KeepManual"], fallback: true),
         StartupDelay = TimeSpan.FromSeconds(ReadInt(configuration["Vpn:AutoCheck:StartupDelaySeconds"], fallback: 15, minimum: 0)),
         PollInterval = TimeSpan.FromSeconds(ReadInt(configuration["Vpn:AutoCheck:PollIntervalSeconds"], fallback: 60, minimum: 5)),
         SuccessRecheckInterval = TimeSpan.FromMinutes(ReadInt(configuration["Vpn:AutoCheck:SuccessRecheckMinutes"], fallback: 30, minimum: 1)),
@@ -162,9 +165,7 @@ try
 
     var checkOptions = new ServerCheckOptions
     {
-        VerificationUrl = ReadHttpUri(
-            configuration["Vpn:VerificationUrl"],
-            fallback: "https://www.gstatic.com/generate_204") ?? new Uri("https://www.gstatic.com/generate_204"),
+        VerificationUrls = ReadVerificationUrls(configuration),
         StabilityProbes = ReadInt(configuration["Vpn:Checks:StabilityProbes"], fallback: 3, minimum: 1, maximum: 10),
         CheckSpeed = ReadBoolean(configuration["Vpn:Checks:CheckSpeed"], fallback: true),
         CheckUpload = ReadBoolean(configuration["Vpn:Checks:CheckUpload"], fallback: false),
@@ -226,9 +227,10 @@ try
         services.AddSingleton<ServerAutoCheckService>(serviceProvider => new ServerAutoCheckService(
             serviceProvider.GetRequiredService<VpnClient.Core.Persistence.IServerRepository>(),
             serviceProvider.GetRequiredService<VpnClient.Core.Persistence.IServerCheckRepository>(),
-            CreateReachabilityChecker(serviceProvider, checkOptions),
+            CreateAutoCheckChecker(serviceProvider, checkOptions),
             serviceProvider.GetRequiredService<ServerCheckGate>(),
-            serverAutoCheckOptions));
+            serverAutoCheckOptions,
+            serviceProvider.GetRequiredService<ConnectionManager>().HandleAutoRemovedServersAsync));
 
         services.AddSingleton(renderOptions);
         services.AddSingleton(runtimeHealthOptions);
@@ -247,7 +249,7 @@ try
             serviceProvider.GetRequiredService<RecoveryManager>(),
             serviceProvider.GetRequiredService<IProxyHttpChecker>(),
             renderOptions,
-            verificationUrl: checkOptions.VerificationUrl.AbsoluteUri,
+            verificationUrls: checkOptions.VerificationUrls,
             verificationTimeout: TimeSpan.FromSeconds(15),
             killSwitch: serviceProvider.GetRequiredService<IKillSwitchManager>(),
             runtimeHealthOptions: runtimeHealthOptions,
@@ -297,11 +299,30 @@ finally
     await Log.CloseAndFlushAsync().ConfigureAwait(false);
 }
 
+static SingBoxServerChecker CreateAutoCheckChecker(IServiceProvider serviceProvider, ServerCheckOptions checkOptions)
+{
+    // Background auto-check keeps the strict L1 reachability gate (two HTTP 204 probes per
+    // target, strict 2/2 quorum) while also refreshing speed samples: fresh measurements from
+    // history are reused, and stale or missing samples are measured during the regular check
+    // (as controlled by Vpn:Checks:CheckSpeed/CheckUpload and SpeedRefreshHours).
+    return new SingBoxServerChecker(
+        serviceProvider.GetRequiredService<SingBoxOptions>(),
+        checkOptions with
+        {
+            MaxConcurrency = 4,
+            StabilityProbes = 2,
+        },
+        serviceProvider.GetRequiredService<ITcpHandshakeChecker>(),
+        serviceProvider.GetRequiredService<IProxyHttpChecker>(),
+        serviceProvider.GetRequiredService<VpnClient.Core.Persistence.IServerCheckRepository>());
+}
+
 static SingBoxServerChecker CreateReachabilityChecker(IServiceProvider serviceProvider, ServerCheckOptions checkOptions)
 {
-    // Background and bulk L1 checks refresh reachability only: two HTTP 204 probes
-    // (with a strict 2/2 quorum, so flaky servers fail) and no speed measurement.
-    // Speed samples are expensive (512 KB per server) and belong to interactive L2.
+    // Bulk and failover L1 probes answer "which servers are reachable" and skip the expensive
+    // speed measurement: two HTTP 204 probes per verification target with a strict 2/2 quorum,
+    // so flaky servers fail. Speed belongs to interactive checks and the automatic background
+    // speed refresh.
     return new SingBoxServerChecker(
         serviceProvider.GetRequiredService<SingBoxOptions>(),
         checkOptions with
@@ -335,6 +356,45 @@ static int ReadInt(string? value, int fallback, int minimum, int maximum = int.M
         && parsed <= maximum
             ? parsed
             : fallback;
+}
+
+static IReadOnlyList<Uri> ReadVerificationUrls(IConfiguration configuration)
+{
+    var configured = configuration.GetSection("Vpn:VerificationUrls")
+        .GetChildren()
+        .Select(static child => child.Value?.Trim())
+        .Where(static value => !string.IsNullOrEmpty(value))
+        .Select(static value => ParseHttpUri(value!))
+        .ToList();
+    if (configured.Count > 0)
+    {
+        return configured;
+    }
+
+    var legacy = configuration["Vpn:VerificationUrl"]?.Trim();
+    if (!string.IsNullOrEmpty(legacy))
+    {
+        // Keep a custom primary target first, but still require the default targets so a
+        // server that only passes one host cannot mask blocked destinations.
+        var primary = ParseHttpUri(legacy);
+        var urls = new List<Uri> { primary };
+        urls.AddRange(VerificationDefaults.Urls.Where(url =>
+            !string.Equals(url.AbsoluteUri, primary.AbsoluteUri, StringComparison.OrdinalIgnoreCase)));
+        return urls;
+    }
+
+    return VerificationDefaults.Urls;
+}
+
+static Uri ParseHttpUri(string value)
+{
+    if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
+        || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+    {
+        throw new InvalidOperationException("Check URL must be an absolute HTTP/HTTPS URI.");
+    }
+
+    return uri;
 }
 
 static Uri? ReadHttpUri(string? value, string fallback)

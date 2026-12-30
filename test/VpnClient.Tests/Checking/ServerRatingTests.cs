@@ -262,6 +262,36 @@ public sealed class ServerRatingTests
         Assert.True(fastRating.Score > noSpeedRating.Score);
     }
 
+    [Fact]
+    public void CachedSpeedCopiesCountAsOneMeasurementInRating()
+    {
+        var server = CreateServer("a");
+        var now = DateTimeOffset.UtcNow;
+        var oldMeasuredAt = now.AddHours(-13);
+        var freshMeasuredAt = now.AddMinutes(-10);
+        var history = new List<CheckResult>();
+        for (var index = 0; index < 10; index++)
+        {
+            history.Add(Success("a", now.AddMinutes(-20 - index), 50, 500, 100) with
+            {
+                SpeedMeasuredAt = oldMeasuredAt,
+            });
+        }
+
+        for (var index = 0; index < 3; index++)
+        {
+            history.Add(Success("a", now.AddMinutes(-1 - index), 50, 20_000, 10_000) with
+            {
+                SpeedMeasuredAt = freshMeasuredAt,
+            });
+        }
+
+        var rating = ServerRatingCalculator.Calculate(server, history);
+
+        Assert.True(rating.DownloadKbps > 5_000);
+        Assert.True(rating.UploadKbps > 2_000);
+    }
+
     private static ServerConfig CreateServer(string id) => new()
     {
         Id = id,

@@ -14,10 +14,19 @@ public sealed class SettingsService
     private readonly string _settingsPath;
 
     public SettingsService()
+        : this(Path.Combine(
+            string.IsNullOrEmpty(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))
+                ? AppContext.BaseDirectory
+                : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "VpnClient",
+            "ui-settings.json"))
     {
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var directory = Path.Combine(string.IsNullOrEmpty(localAppData) ? AppContext.BaseDirectory : localAppData, "VpnClient");
-        _settingsPath = Path.Combine(directory, "ui-settings.json");
+    }
+
+    public SettingsService(string settingsPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(settingsPath);
+        _settingsPath = Path.GetFullPath(settingsPath);
     }
 
     public UiSettings Current { get; private set; } = new();

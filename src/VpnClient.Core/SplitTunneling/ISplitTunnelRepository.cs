@@ -23,4 +23,8 @@ public interface ISplitTunnelRepository
     Task SetSplitTunnelingEnabledAsync(bool enabled, CancellationToken cancellationToken = default);
 
     Task<SplitTunnelProfile> SetProfileEnabledAsync(string profileId, bool enabled, CancellationToken cancellationToken = default);
+
+    Task<ServiceRoutingOptions> GetServiceRoutingAsync(CancellationToken cancellationToken = default);
+
+    Task SetServiceRoutingAsync(ServiceRoutingOptions options, CancellationToken cancellationToken = default);
 }

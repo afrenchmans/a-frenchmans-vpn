@@ -4,7 +4,10 @@ namespace VpnClient.Core.Checking;
 
 public sealed record ServerCheckOptions
 {
-    public Uri VerificationUrl { get; init; } = new("https://www.gstatic.com/generate_204");
+    /// <summary>
+    /// Every HTTP 204 verification target that must pass for a successful check.
+    /// </summary>
+    public IReadOnlyList<Uri> VerificationUrls { get; init; } = VerificationDefaults.Urls;
 
     public Uri? ProxyUri { get; init; }
 
@@ -37,8 +40,9 @@ public sealed record ServerCheckOptions
     public int SpeedSampleBytes { get; init; } = 512 * 1024;
 
     /// <summary>
-    /// How long a stored download/upload sample is reused before the next interactive
-    /// check measures speed again. Background checks never measure speed.
+    /// How long a stored download/upload sample is reused before the next check measures
+    /// speed again. Applies to both automatic background checks of working servers and
+    /// interactive L2 checks.
     /// </summary>
     public TimeSpan SpeedRefreshInterval { get; init; } = TimeSpan.FromHours(12);
 
@@ -86,7 +90,21 @@ public sealed record ServerCheckOptions
             throw new ArgumentOutOfRangeException(nameof(SpeedRefreshInterval));
         }
 
-        ValidateHttpUri(VerificationUrl, nameof(VerificationUrl));
+        if (VerificationUrls is null || VerificationUrls.Count == 0)
+        {
+            throw new ArgumentException("At least one verification URL is required.", nameof(VerificationUrls));
+        }
+
+        foreach (var verificationUrl in VerificationUrls)
+        {
+            if (verificationUrl is null)
+            {
+                throw new ArgumentException("Verification URL cannot be null.", nameof(VerificationUrls));
+            }
+
+            ValidateHttpUri(verificationUrl, nameof(VerificationUrls));
+        }
+
         if (DownloadSpeedUrl is not null)
         {
             ValidateHttpUri(DownloadSpeedUrl, nameof(DownloadSpeedUrl));

@@ -44,6 +44,7 @@ public sealed class SingBoxServerChecker(
         string? error = null;
         double? downloadKbps = null;
         double? uploadKbps = null;
+        DateTimeOffset? speedMeasuredAt = null;
 
         try
         {
@@ -70,26 +71,59 @@ public sealed class SingBoxServerChecker(
             await core.StartAsync(rendered, requireWintun: false, cancellationToken: checkToken).ConfigureAwait(false);
 
             proxy = await WaitForProxyVerificationAsync(core, localProxy, checkOptions.RequestTimeout, checkToken).ConfigureAwait(false);
-            var probes = new List<ProxyHttpCheckResult> { proxy };
-            for (var index = 1; index < checkOptions.StabilityProbes; index++)
+            var targets = checkOptions.VerificationUrls;
+            var probesByTarget = new List<ProxyHttpCheckResult>[targets.Count];
+            for (var index = 0; index < targets.Count; index++)
             {
-                if (!ServerProbeQuality.CanStillPass(
-                    checkOptions.StabilityProbes,
-                    probes.Count,
-                    probes.Count(static probe => probe.IsHttp204)))
-                {
-                    break;
-                }
-
-                var probe = await proxyChecker.CheckHttp204Async(
-                    checkOptions.VerificationUrl,
-                    localProxy,
-                    checkOptions.RequestTimeout,
-                    checkToken).ConfigureAwait(false);
-                probes.Add(probe);
+                probesByTarget[index] = [];
             }
 
-            quality = ServerProbeQuality.Summarize(probes);
+            probesByTarget[0].Add(proxy);
+            var verificationStopped = false;
+            for (var round = 0; round < checkOptions.StabilityProbes && !verificationStopped; round++)
+            {
+                for (var index = 0; index < targets.Count; index++)
+                {
+                    var probes = probesByTarget[index];
+                    if (!ServerProbeQuality.CanStillPass(
+                        checkOptions.StabilityProbes,
+                        probes.Count,
+                        probes.Count(static probe => probe.IsHttp204)))
+                    {
+                        verificationStopped = true;
+                        break;
+                    }
+
+                    if (round == 0 && index == 0)
+                    {
+                        // The first target was already probed while waiting for the proxy to come up.
+                        continue;
+                    }
+
+                    var probe = await proxyChecker.CheckHttp204Async(
+                        targets[index],
+                        localProxy,
+                        checkOptions.RequestTimeout,
+                        checkToken).ConfigureAwait(false);
+                    probes.Add(probe);
+                    if (!ServerProbeQuality.CanStillPass(
+                        checkOptions.StabilityProbes,
+                        probes.Count,
+                        probes.Count(static probe => probe.IsHttp204)))
+                    {
+                        verificationStopped = true;
+                        break;
+                    }
+                }
+            }
+
+            var targetProbes = new List<ServerProbeTarget>(targets.Count);
+            for (var index = 0; index < targets.Count; index++)
+            {
+                targetProbes.Add(new ServerProbeTarget(targets[index], probesByTarget[index]));
+            }
+
+            quality = ServerProbeQuality.SummarizeTargets(targetProbes);
             if (!quality.Passed)
             {
                 failureKind = quality.FailureKind;
@@ -102,24 +136,46 @@ public sealed class SingBoxServerChecker(
                 {
                     var cachedDownload = recentHistory is null
                         ? null
-                        : ServerSpeedCheckPolicy.GetFreshDownloadKbps(
+                        : ServerSpeedCheckPolicy.GetFreshDownloadSample(
                             recentHistory,
                             measuredAt,
                             checkOptions.SpeedRefreshInterval);
-                    downloadKbps = cachedDownload
-                        ?? await TryCheckDownloadSpeedAsync(localProxy, checkToken).ConfigureAwait(false);
+                    if (cachedDownload is { } downloadSample)
+                    {
+                        downloadKbps = downloadSample.Kbps;
+                        speedMeasuredAt = Latest(speedMeasuredAt, downloadSample.MeasuredAt);
+                    }
+                    else
+                    {
+                        downloadKbps = await TryCheckDownloadSpeedAsync(localProxy, checkToken, cancellationToken).ConfigureAwait(false);
+                        if (downloadKbps is > 0)
+                        {
+                            speedMeasuredAt = Latest(speedMeasuredAt, DateTimeOffset.UtcNow);
+                        }
+                    }
                 }
 
                 if (checkOptions.CheckUpload && checkOptions.UploadSpeedUrl is not null)
                 {
                     var cachedUpload = recentHistory is null
                         ? null
-                        : ServerSpeedCheckPolicy.GetFreshUploadKbps(
+                        : ServerSpeedCheckPolicy.GetFreshUploadSample(
                             recentHistory,
                             measuredAt,
                             checkOptions.SpeedRefreshInterval);
-                    uploadKbps = cachedUpload
-                        ?? await TryCheckUploadSpeedAsync(localProxy, checkToken).ConfigureAwait(false);
+                    if (cachedUpload is { } uploadSample)
+                    {
+                        uploadKbps = uploadSample.Kbps;
+                        speedMeasuredAt = Latest(speedMeasuredAt, uploadSample.MeasuredAt);
+                    }
+                    else
+                    {
+                        uploadKbps = await TryCheckUploadSpeedAsync(localProxy, checkToken, cancellationToken).ConfigureAwait(false);
+                        if (uploadKbps is > 0)
+                        {
+                            speedMeasuredAt = Latest(speedMeasuredAt, DateTimeOffset.UtcNow);
+                        }
+                    }
                 }
             }
         }
@@ -187,6 +243,7 @@ public sealed class SingBoxServerChecker(
             FirstByteMs = proxy?.FirstByteMs,
             DownloadKbps = downloadKbps,
             UploadKbps = uploadKbps,
+            SpeedMeasuredAt = speedMeasuredAt,
             JitterMs = quality?.JitterMs,
             ProbeCount = quality?.ProbeCount,
             ProbeSuccessCount = quality?.ProbeSuccessCount,
@@ -279,7 +336,10 @@ public sealed class SingBoxServerChecker(
         }
     }
 
-    private async Task<double?> TryCheckDownloadSpeedAsync(Uri localProxy, CancellationToken cancellationToken)
+    private async Task<double?> TryCheckDownloadSpeedAsync(
+        Uri localProxy,
+        CancellationToken operationToken,
+        CancellationToken userToken)
     {
         if (checkOptions.DownloadSpeedUrl is null)
         {
@@ -293,21 +353,26 @@ public sealed class SingBoxServerChecker(
                 localProxy,
                 checkOptions.SpeedSampleBytes,
                 checkOptions.SpeedTimeout,
-                cancellationToken).ConfigureAwait(false);
+                operationToken).ConfigureAwait(false);
             return download.Success ? download.SpeedKbps : null;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (userToken.IsCancellationRequested)
         {
             throw;
         }
         catch (Exception)
         {
-            // Speed is optional quality data and must not fail an otherwise verified server.
+            // Speed is optional quality data and must not fail an otherwise verified server:
+            // even when the check's overall timeout elapses during the transfer, keep the
+            // reachability success and simply leave this speed sample empty.
             return null;
         }
     }
 
-    private async Task<double?> TryCheckUploadSpeedAsync(Uri localProxy, CancellationToken cancellationToken)
+    private async Task<double?> TryCheckUploadSpeedAsync(
+        Uri localProxy,
+        CancellationToken operationToken,
+        CancellationToken userToken)
     {
         if (checkOptions.UploadSpeedUrl is null)
         {
@@ -321,10 +386,10 @@ public sealed class SingBoxServerChecker(
                 localProxy,
                 checkOptions.SpeedSampleBytes,
                 checkOptions.SpeedTimeout,
-                cancellationToken).ConfigureAwait(false);
+                operationToken).ConfigureAwait(false);
             return upload.Success ? upload.SpeedKbps : null;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (userToken.IsCancellationRequested)
         {
             throw;
         }
@@ -335,13 +400,19 @@ public sealed class SingBoxServerChecker(
         }
     }
 
+    private static DateTimeOffset Latest(DateTimeOffset? current, DateTimeOffset candidate) =>
+        current is null || candidate > current.Value ? candidate : current.Value;
+
     private async Task<ProxyHttpCheckResult> WaitForProxyVerificationAsync(
         SingBoxProcess core,
         Uri localProxy,
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        var verificationUrl = checkOptions.VerificationUrl;
+        // The first target also serves as the proxy-readiness probe: keep retrying it until
+        // the temporary core accepts connections and forwards traffic. Remaining targets are
+        // checked by the multi-target probing loop once the proxy is ready.
+        var verificationUrl = checkOptions.VerificationUrls[0];
         var deadline = DateTimeOffset.UtcNow + timeout + TimeSpan.FromSeconds(3);
         ProxyHttpCheckResult? last = null;
         while (DateTimeOffset.UtcNow < deadline)

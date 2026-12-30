@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.Input;
 using VpnClient.Contracts;
+using VpnClient.Core.SplitTunneling;
 using VpnClient.UI.Services;
 using Wpf.Ui.Controls;
 
@@ -15,7 +16,8 @@ public sealed class ServiceHello
 
 public sealed class SettingsViewModel : ViewModelBase
 {
-    private readonly IpcService _ipc;
+    private static readonly TimeSpan DefaultServiceRoutingDebounce = TimeSpan.FromMilliseconds(350);
+    private readonly IIpcService _ipc;
     private readonly SettingsService _settings;
     private readonly ThemeService _theme;
     private readonly IAutostartService _autostart;
@@ -27,6 +29,9 @@ public sealed class SettingsViewModel : ViewModelBase
     private readonly LogsViewModel _logs;
     private readonly IUpdateChecker _updateChecker;
     private readonly CancellationTokenSource _disposeCts = new();
+    private readonly SemaphoreSlim _serviceRoutingGate = new(1, 1);
+    private readonly object _serviceRoutingScheduleSync = new();
+    private readonly TimeSpan _serviceRoutingDebounce;
 
     private bool _serviceOnline;
     private string _serviceDetail = string.Empty;
@@ -40,9 +45,12 @@ public sealed class SettingsViewModel : ViewModelBase
     private VpnConnectionMode _snapshotConnectionMode;
     private bool _snapshotSplitTunnelingEnabled;
     private string? _snapshotSplitProfileId;
+    private ServiceRoutingOptions _serviceRouting = new();
+    private ServiceRoutingOptions _confirmedServiceRouting = new();
+    private CancellationTokenSource? _serviceRoutingDebounceCts;
 
     public SettingsViewModel(
-        IpcService ipc,
+        IIpcService ipc,
         SettingsService settings,
         ThemeService theme,
         IAutostartService autostart,
@@ -51,8 +59,10 @@ public sealed class SettingsViewModel : ViewModelBase
         SourcesViewModel sources,
         ProgramsViewModel programs,
         LogsViewModel logs,
-        IUpdateChecker? updateChecker = null)
+        IUpdateChecker? updateChecker = null,
+        TimeSpan? serviceRoutingDebounce = null)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(serviceRoutingDebounce ?? DefaultServiceRoutingDebounce, TimeSpan.Zero);
         _ipc = ipc;
         _settings = settings;
         _theme = theme;
@@ -63,6 +73,7 @@ public sealed class SettingsViewModel : ViewModelBase
         _programs = programs;
         _logs = logs;
         _updateChecker = updateChecker ?? new UpdateChecker();
+        _serviceRoutingDebounce = serviceRoutingDebounce ?? DefaultServiceRoutingDebounce;
 
         CheckServiceCommand = new AsyncRelayCommand(CheckServiceAsync, () => !IsBusy);
         ReloadRenderOptionsCommand = new AsyncRelayCommand(ReloadRenderOptionsAsync, () => !IsBusy);
@@ -281,7 +292,7 @@ public sealed class SettingsViewModel : ViewModelBase
         {
             if (SetProperty(ref _runtimeFailover, value))
             {
-                _ = ApplyRuntimeHealthAsync(value);
+                _ = SetRuntimeFailoverAsync(value);
             }
         }
     }
@@ -397,6 +408,25 @@ public sealed class SettingsViewModel : ViewModelBase
         }
     }
 
+    // Service routing overrides (AI, YouTube, Telegram) are persisted by the service.
+    public ServiceRoutingMode AiRouting
+    {
+        get => _serviceRouting.Ai;
+        set => SetServiceRouting(_serviceRouting with { Ai = value });
+    }
+
+    public ServiceRoutingMode YouTubeRouting
+    {
+        get => _serviceRouting.YouTube;
+        set => SetServiceRouting(_serviceRouting with { YouTube = value });
+    }
+
+    public ServiceRoutingMode TelegramRouting
+    {
+        get => _serviceRouting.Telegram;
+        set => SetServiceRouting(_serviceRouting with { Telegram = value });
+    }
+
     // Connect Best.
     public string? ConnectBestProtocol
     {
@@ -459,6 +489,7 @@ public sealed class SettingsViewModel : ViewModelBase
         RebuildConnectBestOptions();
         await CheckServiceAsync(cancellationToken).ConfigureAwait(true);
         await ReloadRenderOptionsAsync(cancellationToken).ConfigureAwait(true);
+        await ReloadServiceRoutingAsync(cancellationToken).ConfigureAwait(true);
         await ReloadRuntimeHealthAsync(cancellationToken).ConfigureAwait(true);
         CaptureCancelSnapshot();
     }
@@ -503,7 +534,8 @@ public sealed class SettingsViewModel : ViewModelBase
             ConnectBestSourceId,
             ConnectBestCheckServers,
             SplitTunnelingEnabled,
-            SplitTunnelingProfileId);
+            SplitTunnelingProfileId,
+            _serviceRouting);
     }
 
     public async Task CheckServiceAsync(CancellationToken cancellationToken = default)
@@ -526,7 +558,7 @@ public sealed class SettingsViewModel : ViewModelBase
                 Capabilities.Add(capability);
             }
 
-            var status = await _ipc.GetStatusAsync(cancellationToken).ConfigureAwait(true);
+            var status = await _ipc.SendAsync<ConnectionStatus>(IpcCommands.GetStatus, cancellationToken: cancellationToken).ConfigureAwait(true);
             ServiceDetail = status is null
                 ? _loc.T("ServiceOnline")
                 : $"{_loc.T("ServiceOnline")}; {_loc.T(DashboardViewModel.StateKey(status.State))}";
@@ -617,7 +649,7 @@ public sealed class SettingsViewModel : ViewModelBase
         }
     }
 
-    private async Task ApplyRuntimeHealthAsync(bool enabled, CancellationToken cancellationToken = default)
+    public async Task SetRuntimeFailoverAsync(bool enabled, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -637,6 +669,264 @@ public sealed class SettingsViewModel : ViewModelBase
             SyncRuntimeFailover(!enabled);
             SetStatus(_loc.T("OperationFailed") + " " + (IpcService.Sanitize(ex.Message) ?? string.Empty), InfoBarSeverity.Error);
         }
+    }
+
+    public async Task ReloadServiceRoutingAsync(CancellationToken cancellationToken = default)
+    {
+        if (!SupportsServiceRouting())
+        {
+            return;
+        }
+
+        try
+        {
+            await _serviceRoutingGate.WaitAsync(cancellationToken).ConfigureAwait(true);
+            try
+            {
+                var state = await _ipc.SendAsync<ServiceRoutingState>(
+                    IpcCommands.SetServiceRouting,
+                    new ServiceRoutingRequest(),
+                    cancellationToken).ConfigureAwait(true);
+                if (state is not null && TryReadServiceRoutingState(state, out var options))
+                {
+                    _confirmedServiceRouting = options;
+                    SyncServiceRouting(options);
+                }
+            }
+            finally
+            {
+                _serviceRoutingGate.Release();
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException || IsServiceRoutingIpcError(ex))
+        {
+            // Additive feature: keep current values when the service is unavailable.
+            _ = ex;
+        }
+    }
+
+    public async Task ApplyServiceRoutingAsync(CancellationToken cancellationToken = default)
+    {
+        if (!SupportsServiceRouting())
+        {
+            RollbackServiceRouting();
+            return;
+        }
+
+        var target = _serviceRouting;
+        try
+        {
+            var update = await SendServiceRoutingAsync(target, cancellationToken).ConfigureAwait(true);
+            ShowServiceRoutingUpdate(update);
+        }
+        catch (OperationCanceledException)
+        {
+            SetStatus(_loc.T("OperationCanceled"), InfoBarSeverity.Warning);
+            RollbackServiceRouting(target);
+        }
+        catch (Exception ex) when (IsServiceRoutingIpcError(ex))
+        {
+            ShowServiceRoutingFailure(ex);
+            RollbackServiceRouting(target);
+        }
+    }
+
+    private void SetServiceRouting(ServiceRoutingOptions next)
+    {
+        if (!Enum.IsDefined(next.Ai) || !Enum.IsDefined(next.YouTube) || !Enum.IsDefined(next.Telegram))
+        {
+            return;
+        }
+
+        if (_serviceRouting == next)
+        {
+            return;
+        }
+
+        _serviceRouting = next;
+        OnPropertyChanged(nameof(AiRouting));
+        OnPropertyChanged(nameof(YouTubeRouting));
+        OnPropertyChanged(nameof(TelegramRouting));
+        ScheduleServiceRoutingApply();
+    }
+
+    private void ScheduleServiceRoutingApply()
+    {
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+        lock (_serviceRoutingScheduleSync)
+        {
+            _serviceRoutingDebounceCts?.Cancel();
+            _serviceRoutingDebounceCts = cts;
+        }
+
+        _ = RunScheduledServiceRoutingApplyAsync(cts);
+    }
+
+    private async Task RunScheduledServiceRoutingApplyAsync(CancellationTokenSource cts)
+    {
+        try
+        {
+            await Task.Delay(_serviceRoutingDebounce, cts.Token).ConfigureAwait(true);
+            lock (_serviceRoutingScheduleSync)
+            {
+                if (!ReferenceEquals(_serviceRoutingDebounceCts, cts))
+                {
+                    return;
+                }
+
+                _serviceRoutingDebounceCts = null;
+            }
+
+            if (!SupportsServiceRouting())
+            {
+                RollbackServiceRouting();
+                return;
+            }
+
+            var target = _serviceRouting;
+            try
+            {
+                var update = await SendServiceRoutingAsync(target, cts.Token).ConfigureAwait(true);
+                ShowServiceRoutingUpdate(update);
+            }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested)
+            {
+                // The view model was disposed while the request was in flight.
+            }
+            catch (OperationCanceledException)
+            {
+                SetStatus(_loc.T("OperationCanceled"), InfoBarSeverity.Warning);
+                RollbackServiceRouting(target);
+            }
+            catch (Exception ex) when (IsServiceRoutingIpcError(ex))
+            {
+                ShowServiceRoutingFailure(ex);
+                RollbackServiceRouting(target);
+            }
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            // Superseded by a newer selection or the view model was disposed.
+        }
+        finally
+        {
+            lock (_serviceRoutingScheduleSync)
+            {
+                if (ReferenceEquals(_serviceRoutingDebounceCts, cts))
+                {
+                    _serviceRoutingDebounceCts = null;
+                }
+            }
+
+            cts.Dispose();
+        }
+    }
+
+    private void CancelPendingServiceRoutingApply()
+    {
+        lock (_serviceRoutingScheduleSync)
+        {
+            var pending = _serviceRoutingDebounceCts;
+            _serviceRoutingDebounceCts = null;
+            pending?.Cancel();
+        }
+    }
+
+    private async Task<SplitTunnelUpdateResult?> SendServiceRoutingAsync(ServiceRoutingOptions options, CancellationToken cancellationToken)
+    {
+        await _serviceRoutingGate.WaitAsync(cancellationToken).ConfigureAwait(true);
+        try
+        {
+            var state = await _ipc.SendAsync<ServiceRoutingState>(
+                IpcCommands.SetServiceRouting,
+                new ServiceRoutingRequest
+                {
+                    Ai = options.Ai,
+                    YouTube = options.YouTube,
+                    Telegram = options.Telegram,
+                },
+                cancellationToken).ConfigureAwait(true);
+            if (state is null)
+            {
+                _confirmedServiceRouting = options;
+                return null;
+            }
+
+            if (!TryReadServiceRoutingState(state, out var confirmed))
+            {
+                throw new InvalidDataException("Service returned an unknown service routing mode.");
+            }
+
+            _confirmedServiceRouting = confirmed;
+            return state.Update;
+        }
+        finally
+        {
+            _serviceRoutingGate.Release();
+        }
+    }
+
+    private void RollbackServiceRouting(ServiceRoutingOptions? failedTarget = null)
+    {
+        if (failedTarget is not null && _serviceRouting != failedTarget)
+        {
+            return;
+        }
+
+        SyncServiceRouting(_confirmedServiceRouting);
+    }
+
+    private void ShowServiceRoutingFailure(Exception ex)
+    {
+        SetStatus(_loc.T("OperationFailed") + " " + (IpcService.Sanitize(ex.Message) ?? string.Empty), InfoBarSeverity.Error);
+    }
+
+    private void ShowServiceRoutingUpdate(SplitTunnelUpdateResult? update)
+    {
+        if (update is null)
+        {
+            ClearStatus();
+            return;
+        }
+
+        var presentation = SplitTunnelUpdatePresenter.Describe(update, _loc);
+        SetStatus(presentation.Message, presentation.Severity);
+    }
+
+    private void SyncServiceRouting(ServiceRoutingOptions options)
+    {
+        if (_serviceRouting == options)
+        {
+            return;
+        }
+
+        _serviceRouting = options;
+        OnPropertyChanged(nameof(AiRouting));
+        OnPropertyChanged(nameof(YouTubeRouting));
+        OnPropertyChanged(nameof(TelegramRouting));
+    }
+
+    private bool SupportsServiceRouting() =>
+        Capabilities.Any(static capability => string.Equals(capability, "ServiceRouting", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsServiceRoutingIpcError(Exception ex) =>
+        ex is IpcException or IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException or TimeoutException;
+
+    private static bool TryReadServiceRoutingState(ServiceRoutingState state, out ServiceRoutingOptions options)
+    {
+        if (Enum.IsDefined(state.Ai) && Enum.IsDefined(state.YouTube) && Enum.IsDefined(state.Telegram))
+        {
+            options = new ServiceRoutingOptions
+            {
+                Ai = state.Ai,
+                YouTube = state.YouTube,
+                Telegram = state.Telegram,
+            };
+            return true;
+        }
+
+        options = new ServiceRoutingOptions();
+        return false;
     }
 
     private void SyncRuntimeFailover(bool enabled)
@@ -677,6 +967,7 @@ public sealed class SettingsViewModel : ViewModelBase
         }
 
         var snapshot = _snapshot;
+        CancelPendingServiceRoutingApply();
         try
         {
             _settings.Current.Language = snapshot.Language;
@@ -730,10 +1021,16 @@ public sealed class SettingsViewModel : ViewModelBase
 
             if (RuntimeFailover != _snapshotRuntimeFailover)
             {
-                await ApplyRuntimeHealthAsync(_snapshotRuntimeFailover, cancellationToken).ConfigureAwait(true);
+                await SetRuntimeFailoverAsync(_snapshotRuntimeFailover, cancellationToken).ConfigureAwait(true);
             }
 
             await ApplyRenderOptionsAsync(cancellationToken).ConfigureAwait(true);
+            if (_serviceRouting != snapshot.ServiceRouting)
+            {
+                SyncServiceRouting(snapshot.ServiceRouting);
+                await ApplyServiceRoutingAsync(cancellationToken).ConfigureAwait(true);
+            }
+
             await _settings.SaveAsync(cancellationToken).ConfigureAwait(true);
             OnPropertyChanged(string.Empty);
         }
@@ -834,6 +1131,7 @@ public sealed class SettingsViewModel : ViewModelBase
 
     public override async ValueTask DisposeAsync()
     {
+        CancelPendingServiceRoutingApply();
         _disposeCts.Cancel();
         _disposeCts.Dispose();
         await base.DisposeAsync().ConfigureAwait(false);
@@ -866,4 +1164,5 @@ internal sealed record SettingsSnapshot(
     string? ConnectBestSourceId,
     bool ConnectBestCheckServers,
     bool SplitTunnelingEnabled,
-    string? SplitTunnelingProfileId);
+    string? SplitTunnelingProfileId,
+    ServiceRoutingOptions ServiceRouting);

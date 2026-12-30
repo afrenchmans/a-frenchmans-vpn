@@ -4,7 +4,7 @@ param(
     [string]$Architecture = 'win-x64',
 
     [ValidatePattern('^\d+\.\d+\.\d+(\.\d+)?$')]
-    [string]$Version = '1.0.13',
+    [string]$Version = '1.0.14',
 
     [string]$OutputDirectory = 'artifacts\installer',
     [string]$DotnetPath,

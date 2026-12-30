@@ -68,6 +68,41 @@ public sealed class ServerListAutoUpdateTests
         Assert.True(servers.WasLocallyUpdatedRecently(TimeSpan.FromSeconds(5)));
     }
 
+    [Fact]
+    public void RemoveServersDropsRowsKeepsSurvivingSelectionAndFallsBackToNextRow()
+    {
+        var t0 = new DateTimeOffset(2026, 12, 25, 10, 0, 0, TimeSpan.Zero);
+        var servers = new ServersViewModel(new IpcService(), new QrCodeService());
+        var alpha = CreateServer("alpha", t0, success: true, latencyMs: 80);
+        var beta = CreateServer("beta", t0, success: true, latencyMs: 20);
+        var gamma = CreateServer("gamma", checkedAt: null, success: null, latencyMs: null);
+        servers.Servers.Add(alpha);
+        servers.Servers.Add(gamma);
+        servers.Servers.Add(beta);
+        servers.SortField = ServerSortField.Name;
+        servers.SortField = ServerSortField.Default;
+        Assert.Equal(["beta", "alpha", "gamma"], servers.FilteredServers.Select(static item => item.Id));
+
+        servers.SelectedServer = beta;
+        var refreshed = 0;
+        servers.ServersRefreshed += (_, _) => refreshed++;
+
+        servers.RemoveServers(["alpha", "missing"]);
+
+        Assert.Equal(["gamma", "beta"], servers.Servers.Select(static item => item.Id));
+        Assert.Equal(["beta", "gamma"], servers.FilteredServers.Select(static item => item.Id));
+        Assert.Same(beta, servers.SelectedServer);
+        Assert.Equal(1, refreshed);
+        Assert.True(servers.WasLocallyUpdatedRecently(TimeSpan.FromSeconds(5)));
+
+        servers.RemoveServers([beta.Id]);
+
+        Assert.Equal(["gamma"], servers.Servers.Select(static item => item.Id));
+        Assert.Equal(["gamma"], servers.FilteredServers.Select(static item => item.Id));
+        Assert.Same(gamma, servers.SelectedServer);
+        Assert.Equal(2, refreshed);
+    }
+
     private static ServerItemViewModel CreateServer(
         string id,
         DateTimeOffset? checkedAt,

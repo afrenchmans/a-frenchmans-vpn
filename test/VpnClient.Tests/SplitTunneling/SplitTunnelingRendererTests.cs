@@ -1,5 +1,6 @@
 using System.Text.Json;
 using VpnClient.Core.SplitTunneling;
+using static VpnClient.Tests.SplitTunneling.SplitTunnelingTestHelpers;
 
 namespace VpnClient.Tests.SplitTunneling;
 
@@ -192,40 +193,19 @@ public sealed class SplitTunnelingRendererTests
     private static JsonElement Render(SplitTunnelProfile profile, bool blockIpv6)
     {
         // Use SingBoxConfigRenderer for complete ordering + route + DNS output.
-        var server = new VpnClient.Core.Models.ServerConfig
+        var options = new SplitTunnelingOptions
         {
-            Id = "a",
-            Protocol = VpnClient.Core.Models.ServerProtocol.VLess,
-            Host = "example.com",
-            Port = 443,
-            DisplayName = "a",
-            Parameters = new() { ["uuid"] = "11111111-1111-4111-8111-111111111111", ["encryption"] = "none" },
+            Enabled = true,
+            Profile = profile,
+            RuleSetDirectory = @"C:\VpnClientRules",
+            PreferExternalRuleSets = true,
         };
-        var json = VpnClient.Core.SingBox.SingBoxConfigRenderer.Render(server, new VpnClient.Core.SingBox.SingBoxRenderOptions
-        {
-            BlockIpv6 = blockIpv6,
-            SplitTunneling = new SplitTunnelingOptions { Enabled = true, Profile = profile, RuleSetDirectory = @"C:\VpnClientRules", PreferExternalRuleSets = true },
-        });
-        var document = JsonDocument.Parse(json);
-        // Keep document root cloned so disposal doesn't invalidate returned element.
-        return document.RootElement.Clone();
+        return RenderServer(options, blockIpv6);
     }
 
     private static JsonElement FindRuleSet(List<JsonElement> rules, string tag) => rules.Single(rule => HasRuleSet(rule, tag));
 
-    private static bool HasRuleSet(JsonElement rule, string tag)
-    {
-        if (!rule.TryGetProperty("rule_set", out var value))
-        {
-            return false;
-        }
+    private static int IndexOfRuleSet(List<JsonElement> rules, string tag) => FindRuleSetIndex(rules, tag);
 
-        return value.ValueKind == JsonValueKind.String
-            ? value.GetString() == tag
-            : value.EnumerateArray().Any(item => item.GetString() == tag);
-    }
-
-    private static int IndexOfRuleSet(List<JsonElement> rules, string tag) => rules.FindIndex(rule => HasRuleSet(rule, tag));
-
-    private static int IndexOfPrivateRule(List<JsonElement> rules) => rules.FindIndex(static rule => rule.TryGetProperty("ip_is_private", out var value) && value.GetBoolean());
+    private static int IndexOfPrivateRule(List<JsonElement> rules) => FindPrivateRuleIndex(rules);
 }

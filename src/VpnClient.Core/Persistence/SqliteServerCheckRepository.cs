@@ -47,8 +47,8 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
 
             await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             await ExecuteAsync(connection, SchemaSql, cancellationToken).ConfigureAwait(false);
-            await EnsureProbeColumnsAsync(connection, cancellationToken).ConfigureAwait(false);
-            await ExecuteAsync(connection, "PRAGMA user_version=3;", cancellationToken).ConfigureAwait(false);
+            await EnsureSchemaColumnsAsync(connection, cancellationToken).ConfigureAwait(false);
+            await ExecuteAsync(connection, "PRAGMA user_version=4;", cancellationToken).ConfigureAwait(false);
             _initialized = true;
         }
         finally
@@ -103,12 +103,12 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
                         INSERT INTO check_history (
                             server_id, checked_at, tcp_connected, proxy_http204_connected, success,
                             tcp_latency_ms, proxy_latency_ms, latency_ms, connect_ms, first_byte_ms,
-                            download_kbps, upload_kbps, jitter_ms, probe_count, probe_success_count,
+                            download_kbps, upload_kbps, speed_measured_at, jitter_ms, probe_count, probe_success_count,
                             http_status, failure_kind, error_sanitized)
                         VALUES (
                             @server_id, @checked_at, @tcp_connected, @proxy_http204_connected, @success,
                             @tcp_latency_ms, @proxy_latency_ms, @latency_ms, @connect_ms, @first_byte_ms,
-                            @download_kbps, @upload_kbps, @jitter_ms, @probe_count, @probe_success_count,
+                            @download_kbps, @upload_kbps, @speed_measured_at, @jitter_ms, @probe_count, @probe_success_count,
                             @http_status, @failure_kind, @error_sanitized);
                         """;
                     AddCommonParameters(history, normalized, checkedAt, safeError);
@@ -123,12 +123,12 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
                         INSERT INTO checks (
                             server_id, checked_at, tcp_connected, proxy_http204_connected, success,
                             tcp_latency_ms, proxy_latency_ms, latency_ms, connect_ms, first_byte_ms,
-                            download_kbps, upload_kbps, jitter_ms, probe_count, probe_success_count,
+                            download_kbps, upload_kbps, speed_measured_at, jitter_ms, probe_count, probe_success_count,
                             http_status, failure_kind, error_sanitized)
                         VALUES (
                             @server_id, @checked_at, @tcp_connected, @proxy_http204_connected, @success,
                             @tcp_latency_ms, @proxy_latency_ms, @latency_ms, @connect_ms, @first_byte_ms,
-                            @download_kbps, @upload_kbps, @jitter_ms, @probe_count, @probe_success_count,
+                            @download_kbps, @upload_kbps, @speed_measured_at, @jitter_ms, @probe_count, @probe_success_count,
                             @http_status, @failure_kind, @error_sanitized)
                         ON CONFLICT(server_id) DO UPDATE SET
                             checked_at=excluded.checked_at,
@@ -140,8 +140,15 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
                             latency_ms=excluded.latency_ms,
                             connect_ms=excluded.connect_ms,
                             first_byte_ms=excluded.first_byte_ms,
-                            download_kbps=excluded.download_kbps,
-                            upload_kbps=excluded.upload_kbps,
+                            download_kbps=CASE
+                                WHEN excluded.success=1 AND excluded.download_kbps IS NULL AND excluded.upload_kbps IS NULL
+                                THEN download_kbps ELSE excluded.download_kbps END,
+                            upload_kbps=CASE
+                                WHEN excluded.success=1 AND excluded.download_kbps IS NULL AND excluded.upload_kbps IS NULL
+                                THEN upload_kbps ELSE excluded.upload_kbps END,
+                            speed_measured_at=CASE
+                                WHEN excluded.success=1 AND excluded.download_kbps IS NULL AND excluded.upload_kbps IS NULL
+                                THEN speed_measured_at ELSE excluded.speed_measured_at END,
                             jitter_ms=excluded.jitter_ms,
                             probe_count=excluded.probe_count,
                             probe_success_count=excluded.probe_success_count,
@@ -239,7 +246,7 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
                 """
                 SELECT server_id, checked_at, tcp_connected, proxy_http204_connected, success,
                        tcp_latency_ms, proxy_latency_ms, latency_ms, connect_ms, first_byte_ms,
-                       download_kbps, upload_kbps, jitter_ms, probe_count, probe_success_count,
+                       download_kbps, upload_kbps, speed_measured_at, jitter_ms, probe_count, probe_success_count,
                        http_status, failure_kind, error_sanitized
                 FROM (
                     SELECT *,
@@ -375,6 +382,7 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
         AddNullableInt(command, "@first_byte_ms", result.FirstByteMs);
         AddNullableDouble(command, "@download_kbps", result.DownloadKbps);
         AddNullableDouble(command, "@upload_kbps", result.UploadKbps);
+        AddNullableText(command, "@speed_measured_at", result.SpeedMeasuredAt is null ? null : FormatTimestamp(result.SpeedMeasuredAt.Value));
         AddNullableDouble(command, "@jitter_ms", result.JitterMs);
         AddNullableInt(command, "@probe_count", result.ProbeCount);
         AddNullableInt(command, "@probe_success_count", result.ProbeSuccessCount);
@@ -393,6 +401,11 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
         command.Parameters.AddWithValue(name, value is null ? DBNull.Value : value.Value);
     }
 
+    private static void AddNullableText(SqliteCommand command, string name, string? value)
+    {
+        command.Parameters.AddWithValue(name, value is null ? DBNull.Value : value);
+    }
+
     private static CheckResult ReadResult(SqliteDataReader reader)
     {
         return new CheckResult
@@ -409,6 +422,7 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
             FirstByteMs = ReadNullableInt(reader, "first_byte_ms"),
             DownloadKbps = ReadNullableDouble(reader, "download_kbps"),
             UploadKbps = ReadNullableDouble(reader, "upload_kbps"),
+            SpeedMeasuredAt = ParseTimestamp(ReadNullableString(reader, "speed_measured_at")),
             JitterMs = ReadNullableDouble(reader, "jitter_ms"),
             ProbeCount = ReadNullableInt(reader, "probe_count"),
             ProbeSuccessCount = ReadNullableInt(reader, "probe_success_count"),
@@ -471,6 +485,7 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
             first_byte_ms INTEGER NULL,
             download_kbps REAL NULL,
             upload_kbps REAL NULL,
+            speed_measured_at TEXT NULL,
             jitter_ms REAL NULL,
             probe_count INTEGER NULL,
             probe_success_count INTEGER NULL,
@@ -494,6 +509,7 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
             first_byte_ms INTEGER NULL,
             download_kbps REAL NULL,
             upload_kbps REAL NULL,
+            speed_measured_at TEXT NULL,
             jitter_ms REAL NULL,
             probe_count INTEGER NULL,
             probe_success_count INTEGER NULL,
@@ -512,29 +528,34 @@ public sealed class SqliteServerCheckRepository : IServerCheckRepository, IDispo
 
         INSERT OR IGNORE INTO schema_migrations(version, applied_at)
         VALUES (3, strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+
+        INSERT OR IGNORE INTO schema_migrations(version, applied_at)
+        VALUES (4, strftime('%Y-%m-%dT%H:%M:%fZ','now'));
         """;
 
-    private static async Task EnsureProbeColumnsAsync(SqliteConnection connection, CancellationToken cancellationToken)
+    private static async Task EnsureSchemaColumnsAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
-        if (!await ColumnExistsAsync(connection, "checks", "probe_count", cancellationToken).ConfigureAwait(false))
+        await EnsureColumnAsync(connection, "checks", "probe_count", "INTEGER NULL", cancellationToken).ConfigureAwait(false);
+        await EnsureColumnAsync(connection, "checks", "probe_success_count", "INTEGER NULL", cancellationToken).ConfigureAwait(false);
+        await EnsureColumnAsync(connection, "checks", "speed_measured_at", "TEXT NULL", cancellationToken).ConfigureAwait(false);
+        await EnsureColumnAsync(connection, "check_history", "probe_count", "INTEGER NULL", cancellationToken).ConfigureAwait(false);
+        await EnsureColumnAsync(connection, "check_history", "probe_success_count", "INTEGER NULL", cancellationToken).ConfigureAwait(false);
+        await EnsureColumnAsync(connection, "check_history", "speed_measured_at", "TEXT NULL", cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task EnsureColumnAsync(
+        SqliteConnection connection,
+        string table,
+        string column,
+        string definition,
+        CancellationToken cancellationToken)
+    {
+        if (await ColumnExistsAsync(connection, table, column, cancellationToken).ConfigureAwait(false))
         {
-            await ExecuteAsync(connection, "ALTER TABLE checks ADD COLUMN probe_count INTEGER NULL;", cancellationToken).ConfigureAwait(false);
+            return;
         }
 
-        if (!await ColumnExistsAsync(connection, "checks", "probe_success_count", cancellationToken).ConfigureAwait(false))
-        {
-            await ExecuteAsync(connection, "ALTER TABLE checks ADD COLUMN probe_success_count INTEGER NULL;", cancellationToken).ConfigureAwait(false);
-        }
-
-        if (!await ColumnExistsAsync(connection, "check_history", "probe_count", cancellationToken).ConfigureAwait(false))
-        {
-            await ExecuteAsync(connection, "ALTER TABLE check_history ADD COLUMN probe_count INTEGER NULL;", cancellationToken).ConfigureAwait(false);
-        }
-
-        if (!await ColumnExistsAsync(connection, "check_history", "probe_success_count", cancellationToken).ConfigureAwait(false))
-        {
-            await ExecuteAsync(connection, "ALTER TABLE check_history ADD COLUMN probe_success_count INTEGER NULL;", cancellationToken).ConfigureAwait(false);
-        }
+        await ExecuteAsync(connection, $"ALTER TABLE {table} ADD COLUMN {column} {definition};", cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<bool> ColumnExistsAsync(

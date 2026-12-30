@@ -385,14 +385,9 @@ public sealed class ProgramsViewModel : ViewModelBase
 
     public InfoBarSeverity RuleUpdateSeverity => StructuralRestartWarning ? InfoBarSeverity.Warning : InfoBarSeverity.Success;
 
-    public bool StructuralRestartWarning =>
-        LastRuleUpdate?.Outcome is SplitTunnelUpdateOutcome.RestartRequired or SplitTunnelUpdateOutcome.RestartedConnectionsReset
-        || LastRuleUpdate?.ExistingConnectionsPreserved == false
-            && LastRuleUpdate.Outcome == SplitTunnelUpdateOutcome.RestartedConnectionsReset;
+    public bool StructuralRestartWarning => SplitTunnelUpdatePresenter.RequiresStructuralRestart(LastRuleUpdate);
 
-    public bool NoDisconnectForRuleSet =>
-        LastRuleUpdate?.Outcome == SplitTunnelUpdateOutcome.RuleSetOnlyNoRestart
-        || LastRuleUpdate?.Outcome == SplitTunnelUpdateOutcome.NotConnected;
+    public bool NoDisconnectForRuleSet => SplitTunnelUpdatePresenter.PreservesConnectionsWithoutRestart(LastRuleUpdate);
 
     public Func<AppRule, AppRule?>? AppRuleEditor { get; set; }
 
@@ -1020,14 +1015,7 @@ public sealed class ProgramsViewModel : ViewModelBase
     {
         update ??= new SplitTunnelUpdateResult { Outcome = SplitTunnelUpdateOutcome.NotConnected };
         LastRuleUpdate = update;
-        RuleUpdateMessage = update.Outcome switch
-        {
-            SplitTunnelUpdateOutcome.RuleSetOnlyNoRestart => _loc.T("RuleSetOnlyNoRestart"),
-            SplitTunnelUpdateOutcome.RestartRequired => _loc.T("RestartRequired"),
-            SplitTunnelUpdateOutcome.RestartedConnectionsReset => _loc.T("RestartedConnectionsReset"),
-            SplitTunnelUpdateOutcome.NotConnected => _loc.T("NotConnected"),
-            _ => _loc.T("OperationFailed"),
-        } + (string.IsNullOrWhiteSpace(update.Reason) ? string.Empty : " " + IpcService.Sanitize(update.Reason));
+        RuleUpdateMessage = SplitTunnelUpdatePresenter.Describe(update, _loc).Message;
         OnPropertyChanged(nameof(StructuralRestartWarning));
         OnPropertyChanged(nameof(NoDisconnectForRuleSet));
     }

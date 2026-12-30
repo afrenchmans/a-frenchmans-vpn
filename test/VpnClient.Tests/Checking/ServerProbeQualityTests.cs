@@ -90,6 +90,58 @@ public sealed class ServerProbeQualityTests
         Assert.NotNull(fallback.ErrorSanitized);
     }
 
+    [Fact]
+    public void TargetSummaryPassesOnlyWhenEveryTargetPassesItsQuorum()
+    {
+        var first = new Uri("https://first.test/generate_204");
+        var second = new Uri("https://second.test/generate_204");
+        var passed = ServerProbeQuality.SummarizeTargets(
+        [
+            new ServerProbeTarget(first, [Probe(100), Probe(120)]),
+            new ServerProbeTarget(second, [Probe(110), Probe(130)]),
+        ]);
+
+        Assert.True(passed.Passed);
+        Assert.Equal(4, passed.ProbeCount);
+        Assert.Equal(4, passed.ProbeSuccessCount);
+        Assert.Equal(115, passed.MedianLatencyMs);
+        Assert.Equal(20, passed.JitterMs);
+        Assert.Equal(204, passed.HttpStatus);
+        Assert.Null(passed.ErrorSanitized);
+
+        var failed = ServerProbeQuality.SummarizeTargets(
+        [
+            new ServerProbeTarget(first, [Probe(100), Probe(120)]),
+            new ServerProbeTarget(second, [Failure(), Failure()]),
+        ]);
+
+        Assert.False(failed.Passed);
+        Assert.Equal(4, failed.ProbeCount);
+        Assert.Equal(2, failed.ProbeSuccessCount);
+        Assert.Equal(CheckFailureKind.Timeout, failed.FailureKind);
+        Assert.Contains("second.test", failed.ErrorSanitized, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("timeout", failed.ErrorSanitized, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void TargetSummaryFailsWhenAnyConfiguredTargetHasNoProbes()
+    {
+        var first = new Uri("https://first.test/generate_204");
+        var missing = new Uri("https://missing.test/generate_204");
+
+        var summary = ServerProbeQuality.SummarizeTargets(
+        [
+            new ServerProbeTarget(first, [Probe(100)]),
+            new ServerProbeTarget(missing, []),
+        ]);
+
+        Assert.False(summary.Passed);
+        Assert.Equal(1, summary.ProbeCount);
+        Assert.Equal(1, summary.ProbeSuccessCount);
+        Assert.Equal(CheckFailureKind.Timeout, summary.FailureKind);
+        Assert.Contains("missing.test", summary.ErrorSanitized, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static ProxyHttpCheckResult Probe(int latencyMs) => new()
     {
         IsHttp204 = true,

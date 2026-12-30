@@ -142,6 +142,33 @@
                                 <TextBlock Text="{loc:Loc SplitProfileHint}" Style="{StaticResource HintTextStyle}"/>
                             </StackPanel>
                         </Border>
+                        <Border Style="{StaticResource CardBorderStyle}" Margin="0,10,0,0">
+                            <StackPanel>
+                                <TextBlock Text="{loc:Loc ServiceRoutingTitle}" Style="{StaticResource SectionTitleStyle}"/>
+                                <TextBlock Text="{loc:Loc ServiceRoutingHint}" Style="{StaticResource HintTextStyle}" Margin="0,4,0,10"/>
+                                <TextBlock Text="{loc:Loc AiRouting}" Style="{StaticResource SettingLabelStyle}"/>
+                                <ComboBox SelectedValue="{Binding AiRouting, Mode=TwoWay}" SelectedValuePath="Tag" HorizontalAlignment="Left" MinWidth="240">
+                                    <ComboBoxItem Content="{loc:Loc RoutingDefault}" Tag="{x:Static contracts:ServiceRoutingMode.Default}"/>
+                                    <ComboBoxItem Content="{loc:Loc RoutingThroughVpn}" Tag="{x:Static contracts:ServiceRoutingMode.ThroughVpn}"/>
+                                    <ComboBoxItem Content="{loc:Loc RoutingDirect}" Tag="{x:Static contracts:ServiceRoutingMode.Direct}"/>
+                                </ComboBox>
+                                <TextBlock Text="{loc:Loc AiRoutingHint}" Style="{StaticResource HintTextStyle}" Margin="0,4,0,10"/>
+                                <TextBlock Text="{loc:Loc YouTubeRouting}" Style="{StaticResource SettingLabelStyle}"/>
+                                <ComboBox SelectedValue="{Binding YouTubeRouting, Mode=TwoWay}" SelectedValuePath="Tag" HorizontalAlignment="Left" MinWidth="240">
+                                    <ComboBoxItem Content="{loc:Loc RoutingDefault}" Tag="{x:Static contracts:ServiceRoutingMode.Default}"/>
+                                    <ComboBoxItem Content="{loc:Loc RoutingThroughVpn}" Tag="{x:Static contracts:ServiceRoutingMode.ThroughVpn}"/>
+                                    <ComboBoxItem Content="{loc:Loc RoutingDirect}" Tag="{x:Static contracts:ServiceRoutingMode.Direct}"/>
+                                </ComboBox>
+                                <TextBlock Text="{loc:Loc YouTubeRoutingHint}" Style="{StaticResource HintTextStyle}" Margin="0,4,0,10"/>
+                                <TextBlock Text="{loc:Loc TelegramRouting}" Style="{StaticResource SettingLabelStyle}"/>
+                                <ComboBox SelectedValue="{Binding TelegramRouting, Mode=TwoWay}" SelectedValuePath="Tag" HorizontalAlignment="Left" MinWidth="240">
+                                    <ComboBoxItem Content="{loc:Loc RoutingDefault}" Tag="{x:Static contracts:ServiceRoutingMode.Default}"/>
+                                    <ComboBoxItem Content="{loc:Loc RoutingThroughVpn}" Tag="{x:Static contracts:ServiceRoutingMode.ThroughVpn}"/>
+                                    <ComboBoxItem Content="{loc:Loc RoutingDirect}" Tag="{x:Static contracts:ServiceRoutingMode.Direct}"/>
+                                </ComboBox>
+                                <TextBlock Text="{loc:Loc TelegramRoutingHint}" Style="{StaticResource HintTextStyle}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>

@@ -75,6 +75,25 @@ public sealed class SingBoxConfigRendererTests
     }
 
     [Fact]
+    public void ProbeModeDoesNotBindOutboundToAutoDetectedInterface()
+    {
+        var server = Server(ServerProtocol.VLess, new()
+        {
+            ["uuid"] = "11111111-1111-4111-8111-111111111111",
+            ["encryption"] = "none",
+        });
+
+        using var document = JsonDocument.Parse(SingBoxConfigRenderer.RenderProbe(server, 1080));
+        var root = document.RootElement;
+        var inbound = Assert.Single(root.GetProperty("inbounds").EnumerateArray());
+        Assert.Equal("mixed", inbound.GetProperty("type").GetString());
+        Assert.Equal(1080, inbound.GetProperty("listen_port").GetInt32());
+        var route = root.GetProperty("route");
+        Assert.Equal("proxy", route.GetProperty("final").GetString());
+        Assert.False(route.GetProperty("auto_detect_interface").GetBoolean());
+    }
+
+    [Fact]
     public void TunModeUsesWintunRoutesRemoteDnsBlocksIpv6AndLanBypass()
     {
         var server = Server(ServerProtocol.VLess, new() { ["uuid"] = "11111111-1111-4111-8111-111111111111", ["encryption"] = "none" });

@@ -1112,6 +1112,16 @@ public sealed class DashboardViewModel : ViewModelBase
                     _servers.ApplyBackgroundChecks(results);
                 }
             }
+            else if (ipcEvent.Type == IpcEvents.ServersRemoved)
+            {
+                // Failed servers deleted by the auto-checker are dropped from the loaded list
+                // without waiting for a full reload.
+                var removedIds = ipcEvent.Payload.Deserialize<List<string>>(IpcService.SerializerOptions);
+                if (removedIds is { Count: > 0 })
+                {
+                    _servers.RemoveServers(removedIds);
+                }
+            }
             else if (ipcEvent.Type == IpcEvents.SourceUpdated)
             {
                 SourceUpdated?.Invoke(this, EventArgs.Empty);

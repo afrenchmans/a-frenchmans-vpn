@@ -64,6 +64,7 @@ public sealed partial class IpcServer(
         IpcCommands.RemoveIpRule,
         IpcCommands.SetLanBypass,
         IpcCommands.ReloadSplitTunnel,
+        IpcCommands.SetServiceRouting,
         IpcCommands.ListRunningApps,
         IpcCommands.ListInstalledApps,
         IpcCommands.SetRenderOptions,

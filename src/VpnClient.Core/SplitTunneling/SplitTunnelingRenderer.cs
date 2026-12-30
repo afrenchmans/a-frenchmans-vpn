@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using VpnClient.Contracts;
 
 namespace VpnClient.Core.SplitTunneling;
 
@@ -13,6 +14,8 @@ public sealed record SplitTunnelingOptions
     public string? RuleSetDirectory { get; init; }
 
     public bool PreferExternalRuleSets { get; init; } = true;
+
+    public ServiceRoutingOptions ServiceRouting { get; init; } = new();
 }
 
 public sealed record SplitTunnelRuleSets
@@ -135,56 +138,102 @@ public static class SplitTunnelingRenderer
     {
         ArgumentNullException.ThrowIfNull(route);
         ArgumentNullException.ThrowIfNull(options);
-        if (!options.Enabled || !options.Profile.Enabled)
+        var profile = options.Profile;
+        var profileActive = options.Enabled && profile.Enabled;
+        var serviceCategories = ServiceRoutingCatalog.Resolve(options.ServiceRouting);
+        if (!profileActive && serviceCategories.Count == 0)
         {
             return new SplitTunnelRenderInfo { Enabled = false };
         }
 
-        var profile = options.Profile;
         var onlySelected = profile.Mode == SplitTunnelMode.OnlySelectedThroughVpn;
         var matchOutbound = onlySelected ? "proxy" : "direct";
         var finalOutbound = onlySelected ? "direct" : "proxy";
+        if (profileActive)
+        {
+            route["final"] = finalOutbound;
+        }
+        else
+        {
+            finalOutbound = route.TryGetValue("final", out var rawFinal) && rawFinal is string existingFinal
+                ? existingFinal
+                : "proxy";
+        }
 
-        route["final"] = finalOutbound;
-        route["find_process"] = true;
         var existingRules = route.TryGetValue("rules", out var rawRules) && rawRules is List<Dictionary<string, object?>> list ? list : [];
         var ipv6Rules = existingRules.Where(static rule => rule.TryGetValue("ip_version", out var value) && value is int version && version == 6).ToList();
         var otherRules = existingRules.Where(static rule => !rule.TryGetValue("ip_version", out var value) || value is not int version || version != 6).ToList();
-        var lanRules = profile.LanBypass
-            ? otherRules.Where(IsPrivateRule).ToList()
-            : [];
-        var nonPrivateRules = profile.LanBypass ? otherRules.Where(static rule => !IsPrivateRule(rule)).ToList() : otherRules;
-        var appMatches = CollectAppMatches(profile);
+        var lanRules = otherRules.Where(IsPrivateRule).ToList();
+        var nonPrivateRules = otherRules.Where(static rule => !IsPrivateRule(rule)).ToList();
+        var appMatches = profileActive ? CollectAppMatches(profile) : [];
         var hasApps = appMatches.Count > 0;
-        var domainRules = BuildDomainRules(profile.Domains);
+        var domainRules = profileActive ? BuildDomainRules(profile.Domains) : [];
         var hasDomains = domainRules.Count > 0;
-        var ipCidrs = NormalizeIpCidrs(profile.IpCidrs);
+        var ipCidrs = profileActive ? NormalizeIpCidrs(profile.IpCidrs) : [];
         var hasIps = ipCidrs.Count > 0;
-        var external = options.PreferExternalRuleSets && !string.IsNullOrWhiteSpace(options.RuleSetDirectory);
+        var external = profileActive && options.PreferExternalRuleSets && !string.IsNullOrWhiteSpace(options.RuleSetDirectory);
         var appsTag = SplitTunnelRuleSets.AppsTag;
         var domainsTag = SplitTunnelRuleSets.DomainsTag;
         var ipsTag = SplitTunnelRuleSets.IpsTag;
 
         var inserted = new List<Dictionary<string, object?>>();
-        if (external || hasApps)
+        var hasServiceApps = false;
+        var hasServiceDomains = false;
+        foreach (var (definition, mode) in serviceCategories)
         {
-            inserted.Add(external
-                ? RuleSetRule(appsTag, matchOutbound)
-                : ConditionRule(AppConditions(appMatches), matchOutbound));
+            var target = mode == ServiceRoutingMode.ThroughVpn ? "proxy" : "direct";
+            if (definition.ProcessNames.Count > 0)
+            {
+                inserted.Add(new Dictionary<string, object?>
+                {
+                    ["process_name"] = definition.ProcessNames.ToList(),
+                    ["outbound"] = target,
+                });
+                hasServiceApps = true;
+            }
+
+            if (definition.Domains.Count > 0)
+            {
+                // sing-box domain_suffix matches both the apex domain and its subdomains.
+                inserted.Add(new Dictionary<string, object?>
+                {
+                    ["domain_suffix"] = definition.Domains.ToList(),
+                    ["outbound"] = target,
+                });
+                hasServiceDomains = true;
+            }
         }
 
-        if (external || hasDomains)
+        // Process matching is only required when a process rule is actually rendered; domain-only
+        // service overrides (for example YouTube) must not force sing-box to inspect every process.
+        var usesProcessRules = (profileActive && hasApps) || hasServiceApps;
+        if (usesProcessRules)
         {
-            inserted.Add(external
-                ? RuleSetRule(domainsTag, matchOutbound)
-                : ConditionRule(DomainConditions(profile.Domains), matchOutbound));
+            route["find_process"] = true;
         }
 
-        if (external || hasIps)
+        if (profileActive)
         {
-            inserted.Add(external
-                ? RuleSetRule(ipsTag, matchOutbound)
-                : new Dictionary<string, object?> { ["ip_cidr"] = ipCidrs, ["outbound"] = matchOutbound });
+            if (external || hasApps)
+            {
+                inserted.Add(external
+                    ? RuleSetRule(appsTag, matchOutbound)
+                    : ConditionRule(AppConditions(appMatches), matchOutbound));
+            }
+
+            if (external || hasDomains)
+            {
+                inserted.Add(external
+                    ? RuleSetRule(domainsTag, matchOutbound)
+                    : ConditionRule(DomainConditions(profile.Domains), matchOutbound));
+            }
+
+            if (external || hasIps)
+            {
+                inserted.Add(external
+                    ? RuleSetRule(ipsTag, matchOutbound)
+                    : new Dictionary<string, object?> { ["ip_cidr"] = ipCidrs, ["outbound"] = matchOutbound });
+            }
         }
 
         route["rules"] = ipv6Rules.Concat(lanRules).Concat(inserted).Concat(nonPrivateRules).ToList();
@@ -206,9 +255,9 @@ public static class SplitTunnelingRenderer
             Mode = profile.Mode,
             FinalOutbound = finalOutbound,
             MatchOutbound = matchOutbound,
-            FindProcess = true,
-            HasApps = hasApps,
-            HasDomains = hasDomains,
+            FindProcess = route.TryGetValue("find_process", out var rawFindProcess) && rawFindProcess is true,
+            HasApps = hasApps || hasServiceApps,
+            HasDomains = hasDomains || hasServiceDomains,
             HasIps = hasIps,
             ExternalRuleSets = external,
         };
@@ -218,40 +267,68 @@ public static class SplitTunnelingRenderer
     {
         ArgumentNullException.ThrowIfNull(dns);
         ArgumentNullException.ThrowIfNull(options);
-        if (!options.Enabled || !options.Profile.Enabled)
+        var profile = options.Profile;
+        var profileActive = options.Enabled && profile.Enabled;
+        var serviceCategories = ServiceRoutingCatalog.Resolve(options.ServiceRouting);
+        if (!profileActive && serviceCategories.Count == 0)
         {
             return;
         }
 
-        var profile = options.Profile;
         var onlySelected = profile.Mode == SplitTunnelMode.OnlySelectedThroughVpn;
         var matchDns = onlySelected ? "remote-dns" : "local-dns";
         var finalDns = onlySelected ? "local-dns" : "remote-dns";
-        var appMatches = CollectAppMatches(profile);
-        var domainRules = BuildDomainRules(profile.Domains);
+        var appMatches = profileActive ? CollectAppMatches(profile) : [];
+        var domainRules = profileActive ? BuildDomainRules(profile.Domains) : [];
         var hasDomains = domainRules.Count > 0;
-        var external = options.PreferExternalRuleSets && !string.IsNullOrWhiteSpace(options.RuleSetDirectory);
+        var external = profileActive && options.PreferExternalRuleSets && !string.IsNullOrWhiteSpace(options.RuleSetDirectory);
         var rules = dns.TryGetValue("rules", out var rawRules) && rawRules is List<Dictionary<string, object?>> list ? list : [];
         var inserted = new List<Dictionary<string, object?>>();
 
-        if (external || appMatches.Count > 0)
+        foreach (var (definition, mode) in serviceCategories)
         {
-            inserted.Add(external
-                ? RuleSetDnsRule(SplitTunnelRuleSets.AppsTag, matchDns)
-                : ConditionRule(AppConditions(appMatches), matchDns, serverKey: true));
+            var server = mode == ServiceRoutingMode.ThroughVpn ? "remote-dns" : "local-dns";
+            if (definition.ProcessNames.Count > 0)
+            {
+                inserted.Add(new Dictionary<string, object?>
+                {
+                    ["process_name"] = definition.ProcessNames.ToList(),
+                    ["server"] = server,
+                });
+            }
+
+            if (definition.Domains.Count > 0)
+            {
+                inserted.Add(new Dictionary<string, object?>
+                {
+                    ["domain_suffix"] = definition.Domains.ToList(),
+                    ["server"] = server,
+                });
+            }
         }
 
-        if (external || hasDomains)
+        if (profileActive)
         {
-            inserted.Add(external
-                ? RuleSetDnsRule(SplitTunnelRuleSets.DomainsTag, matchDns)
-                : ConditionRule(DomainConditions(profile.Domains), matchDns, serverKey: true));
+            if (external || appMatches.Count > 0)
+            {
+                inserted.Add(external
+                    ? RuleSetDnsRule(SplitTunnelRuleSets.AppsTag, matchDns)
+                    : ConditionRule(AppConditions(appMatches), matchDns, serverKey: true));
+            }
+
+            if (external || hasDomains)
+            {
+                inserted.Add(external
+                    ? RuleSetDnsRule(SplitTunnelRuleSets.DomainsTag, matchDns)
+                    : ConditionRule(DomainConditions(profile.Domains), matchDns, serverKey: true));
+            }
+
+            dns["final"] = finalDns;
         }
 
         var privateRules = rules.Where(IsPrivateDnsRule).ToList();
         var remainingRules = rules.Where(static rule => !IsPrivateDnsRule(rule)).ToList();
         dns["rules"] = privateRules.Concat(inserted).Concat(remainingRules).ToList();
-        dns["final"] = finalDns;
     }
 
     public static string StructuralSignature(SplitTunnelingOptions options)
@@ -265,7 +342,10 @@ public static class SplitTunnelingRenderer
             profile.LanBypass,
             profile.IncludeKnownHelpers,
             options.PreferExternalRuleSets,
-            options.RuleSetDirectory ?? string.Empty);
+            options.RuleSetDirectory ?? string.Empty,
+            options.ServiceRouting.Ai,
+            options.ServiceRouting.YouTube,
+            options.ServiceRouting.Telegram);
     }
 
     public static string RuleSetContentSignature(SplitTunnelProfile profile)

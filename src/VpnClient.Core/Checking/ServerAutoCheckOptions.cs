@@ -4,10 +4,18 @@ namespace VpnClient.Core.Checking;
 /// Background server checking policy. Working servers are rechecked regularly
 /// (30 minutes by default) so their quality data stays fresh, while failing
 /// servers are retried less often (120 minutes) to avoid wasting probes.
+/// Servers whose background check fails are removed automatically; favorites
+/// and manually added servers are kept by default.
 /// </summary>
 public sealed record ServerAutoCheckOptions
 {
     public bool Enabled { get; init; } = true;
+
+    public bool RemoveFailedServers { get; init; } = true;
+
+    public bool KeepFavorites { get; init; } = true;
+
+    public bool KeepManual { get; init; } = true;
 
     public TimeSpan StartupDelay { get; init; } = TimeSpan.FromSeconds(15);
 

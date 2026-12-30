@@ -169,6 +169,11 @@ public static class SingBoxConfigRenderer
             StrictRoute = false,
             AutoRoute = false,
             DnsLeakProtection = true,
+            // Probes have no TUN adapter, so there is nothing to route around. Binding the
+            // probe's outbound socket to the auto-detected interface breaks checks when another
+            // virtual adapter (for example Cloudflare WARP) is present, while normal OS routing
+            // still sends the connection to the VPN server.
+            Routes = new RouteOptions { AutoDetectInterface = false },
         });
         return rendered;
     }

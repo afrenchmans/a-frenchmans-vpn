@@ -21,7 +21,7 @@ public sealed class LocalizationTests
         Assert.Contains("OperationTimedOut", keys);
         Assert.Contains("CheckingServer", keys);
         Assert.Contains("CheckingServers", keys);
-        Assert.Equal(404, keys.Count);
+        Assert.Equal(415, keys.Count);
 
         var expected = ru.Keys.Order(StringComparer.OrdinalIgnoreCase).ToArray();
         Assert.Equal(expected, en.Keys.Order(StringComparer.OrdinalIgnoreCase));

@@ -24,18 +24,22 @@ public sealed class SqliteServerCheckRepositoryTests
                 await checkRepository.InitializeAsync();
                 await serverRepository.UpsertServersAsync([CreateServer("a"), CreateServer("b")]);
 
+                var firstSpeedAt = DateTimeOffset.UtcNow.AddHours(-5);
                 var first = Success("a", DateTimeOffset.UtcNow.AddMinutes(-2), 120) with
                 {
                     DownloadKbps = 1000,
                     UploadKbps = 400,
+                    SpeedMeasuredAt = firstSpeedAt,
                     JitterMs = 12.5,
                     ProbeCount = 3,
                     ProbeSuccessCount = 3,
                 };
+                var secondSpeedAt = DateTimeOffset.UtcNow.AddHours(-1);
                 var second = Success("a", DateTimeOffset.UtcNow.AddMinutes(-1), 80) with
                 {
                     DownloadKbps = 2000,
                     UploadKbps = 700,
+                    SpeedMeasuredAt = secondSpeedAt,
                     JitterMs = 18.25,
                     ProbeCount = 3,
                     ProbeSuccessCount = 2,
@@ -64,6 +68,7 @@ public sealed class SqliteServerCheckRepositoryTests
                 Assert.Equal(2, history.Count(static result => result.Success));
                 Assert.Equal(2000, history[1].DownloadKbps);
                 Assert.Equal(700, history[1].UploadKbps);
+                Assert.Equal(secondSpeedAt.ToUniversalTime(), history[1].SpeedMeasuredAt!.Value.ToUniversalTime());
                 Assert.Equal(18.25, history[1].JitterMs);
                 Assert.Equal(3, history[1].ProbeCount);
                 Assert.Equal(2, history[1].ProbeSuccessCount);
@@ -291,7 +296,68 @@ public sealed class SqliteServerCheckRepositoryTests
     }
 
     [Fact]
-    public async Task LegacySchemaWithoutProbeColumnsMigratesToVersion3AndReadsOldRows()
+    public async Task SuccessfulReachabilityCheckKeepsLatestSpeedSampleUntilFailure()
+    {
+        var directory = CreateTempDirectory();
+        try
+        {
+            var databasePath = Path.Combine(directory, "speed-preserve.db");
+            var serverRepository = new SqliteServerRepository(databasePath, new PassthroughSecretProtector());
+            var checkRepository = new SqliteServerCheckRepository(databasePath);
+            try
+            {
+                await serverRepository.InitializeAsync();
+                await checkRepository.InitializeAsync();
+                await serverRepository.UpsertServersAsync([CreateServer("a")]);
+
+                var measuredAt = DateTimeOffset.UtcNow.AddHours(-2);
+                var measured = Success("a", DateTimeOffset.UtcNow.AddMinutes(-3), 100) with
+                {
+                    DownloadKbps = 12_500,
+                    UploadKbps = 4_200,
+                    SpeedMeasuredAt = measuredAt,
+                };
+                var reachabilityOnly = Success("a", DateTimeOffset.UtcNow.AddMinutes(-1), 95);
+                await checkRepository.AddResultsAsync([measured, reachabilityOnly]);
+
+                var latest = Assert.Single(await checkRepository.GetLatestResultsAsync());
+                Assert.Equal(95, latest.LatencyMs);
+                Assert.Equal(12_500, latest.DownloadKbps);
+                Assert.Equal(4_200, latest.UploadKbps);
+                Assert.Equal(measuredAt.ToUniversalTime(), latest.SpeedMeasuredAt!.Value.ToUniversalTime());
+
+                var history = await checkRepository.GetRecentResultsAsync("a", 10);
+                Assert.Equal(2, history.Count);
+                Assert.Null(history[0].DownloadKbps);
+                Assert.Equal(12_500, history[1].DownloadKbps);
+
+                await checkRepository.AddResultAsync(new CheckResult
+                {
+                    ServerId = "a",
+                    CheckedAt = DateTimeOffset.UtcNow,
+                    Success = false,
+                    FailureKind = CheckFailureKind.Timeout,
+                    ErrorSanitized = "timed out",
+                });
+                var failedLatest = Assert.Single(await checkRepository.GetLatestResultsAsync());
+                Assert.Null(failedLatest.DownloadKbps);
+                Assert.Null(failedLatest.UploadKbps);
+                Assert.Null(failedLatest.SpeedMeasuredAt);
+            }
+            finally
+            {
+                checkRepository.Dispose();
+                serverRepository.Dispose();
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LegacySchemaWithoutProbeOrSpeedColumnsMigratesToVersion4AndReadsOldRows()
     {
         var directory = CreateTempDirectory();
         try
@@ -361,10 +427,12 @@ public sealed class SqliteServerCheckRepositoryTests
             Assert.Equal(80, latestLegacy.LatencyMs);
             Assert.Equal(12.5, latestLegacy.JitterMs);
             Assert.Equal(1500, latestLegacy.DownloadKbps);
+            Assert.Null(latestLegacy.SpeedMeasuredAt);
             Assert.Null(latestLegacy.ProbeCount);
             Assert.Null(latestLegacy.ProbeSuccessCount);
 
             var historyLegacy = Assert.Single(await repository.GetRecentResultsAsync("legacy", 10));
+            Assert.Null(historyLegacy.SpeedMeasuredAt);
             Assert.Null(historyLegacy.ProbeCount);
             Assert.Null(historyLegacy.ProbeSuccessCount);
 
@@ -376,11 +444,13 @@ public sealed class SqliteServerCheckRepositoryTests
             await verify.OpenAsync();
             await using var versionCommand = verify.CreateCommand();
             versionCommand.CommandText = "PRAGMA user_version;";
-            Assert.Equal(3L, Convert.ToInt64(await versionCommand.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+            Assert.Equal(4L, Convert.ToInt64(await versionCommand.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
             Assert.True(await HasColumnAsync(verify, "checks", "probe_count"));
             Assert.True(await HasColumnAsync(verify, "checks", "probe_success_count"));
+            Assert.True(await HasColumnAsync(verify, "checks", "speed_measured_at"));
             Assert.True(await HasColumnAsync(verify, "check_history", "probe_count"));
             Assert.True(await HasColumnAsync(verify, "check_history", "probe_success_count"));
+            Assert.True(await HasColumnAsync(verify, "check_history", "speed_measured_at"));
         }
         finally
         {

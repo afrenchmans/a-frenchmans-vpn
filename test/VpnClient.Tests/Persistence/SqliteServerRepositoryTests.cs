@@ -1,4 +1,5 @@
 using System.Text;
+using VpnClient.Core.Checking;
 using VpnClient.Core.Models;
 using VpnClient.Core.Parsing;
 using VpnClient.Core.Persistence;
@@ -121,6 +122,78 @@ public sealed class SqliteServerRepositoryTests
             }
             finally
             {
+                repository.Dispose();
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RemoveServersRespectsKeepFlagsAndCascadesCheckHistory()
+    {
+        var directory = CreateTempDirectory();
+        try
+        {
+            var databasePath = Path.Combine(directory, "vpn.db");
+            var repository = new SqliteServerRepository(databasePath, new TestSecretProtector());
+            var checks = new SqliteServerCheckRepository(databasePath);
+            try
+            {
+                await repository.InitializeAsync();
+                await checks.InitializeAsync();
+                await repository.UpsertSourceAsync(new ServerSource { Id = "public", Name = "Public", Url = "https://example.com/public" });
+                await repository.UpsertSourceAsync(new ServerSource { Id = "manual", Name = "Manual", Url = "manual://local" });
+                await repository.UpsertServersAsync(
+                [
+                    CreateServer("public-plain", "public"),
+                    CreateServer("public-favorite", "public"),
+                    CreateServer("manual-server", "manual"),
+                    CreateServer("orphan-server", null),
+                ]);
+                await repository.SetFavoriteAsync("public-favorite", true);
+                foreach (var id in new[] { "public-plain", "public-favorite", "manual-server", "orphan-server" })
+                {
+                    await checks.AddResultAsync(new CheckResult
+                    {
+                        ServerId = id,
+                        CheckedAt = DateTimeOffset.UtcNow,
+                        Success = false,
+                        FailureKind = CheckFailureKind.Timeout,
+                        ErrorSanitized = "timed out",
+                    });
+                }
+
+                var removed = await repository.RemoveServersAsync(
+                    ["public-plain", "public-favorite", "manual-server", "orphan-server", "missing"],
+                    keepFavorites: true,
+                    keepManual: true);
+
+                Assert.Equal(["public-plain"], removed);
+                var remaining = (await repository.ListServersAsync()).Select(static server => server.Id).ToHashSet();
+                Assert.Equal(3, remaining.Count);
+                Assert.Contains("public-favorite", remaining);
+                Assert.Contains("manual-server", remaining);
+                Assert.Contains("orphan-server", remaining);
+                Assert.Empty(await checks.GetRecentResultsAsync("public-plain"));
+                Assert.DoesNotContain(
+                    "public-plain",
+                    (await checks.GetLatestResultsAsync()).Select(static result => result.ServerId));
+
+                var removedRest = await repository.RemoveServersAsync(
+                    ["public-favorite", "manual-server", "orphan-server"],
+                    keepFavorites: false,
+                    keepManual: false);
+
+                Assert.Equal(3, removedRest.Count);
+                Assert.Empty(await repository.ListServersAsync());
+                Assert.Empty(await repository.RemoveServersAsync([]));
+            }
+            finally
+            {
+                checks.Dispose();
                 repository.Dispose();
             }
         }

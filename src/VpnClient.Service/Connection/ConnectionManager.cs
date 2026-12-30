@@ -57,7 +57,7 @@ public sealed partial class ConnectionManager : IAsyncDisposable
         "Tunnel", "SystemProxy", "VLESS", "VMess", "Trojan", "Shadowsocks", "WireGuard",
         "ConnectBest", "Checks", "Sources", "Favorites", "Recovery", "IPv6Block", "DnsLeakProtection",
         "SplitTunneling", "PerApp", "ProcessName", "ProcessPath", "ProcessPathRegex", "Domains", "IpCidrs", "LanBypass",
-        "Profiles", "BanksDirect", "UwpConditional", "Helpers", "RuleSetReload", "RestartFallback", "ApplicationDiscovery",
+        "Profiles", "BanksDirect", "UwpConditional", "Helpers", "ServiceRouting", "RuleSetReload", "RestartFallback", "ApplicationDiscovery",
         "KillSwitch", "AutomaticFailover", "RuntimeHealth",
     ];
     private readonly SemaphoreSlim _operationLock = new(1, 1);
@@ -74,6 +74,7 @@ public sealed partial class ConnectionManager : IAsyncDisposable
     private readonly IServerRepository _serverRepository;
     private readonly IServerCheckRepository _checkRepository;
     private readonly ISplitTunnelRepository _splitTunnelRepository;
+    private readonly ServiceRoutingCommandHandler _serviceRoutingCommandHandler;
     private readonly IServerChecker _serverChecker;
     private readonly IServerChecker _bulkServerChecker;
     private readonly ServerCheckGate _serverCheckGate;
@@ -85,7 +86,7 @@ public sealed partial class ConnectionManager : IAsyncDisposable
     private readonly IProxyHttpChecker _verificationProxy;
     private readonly IKillSwitchManager _killSwitch;
     private SingBoxRenderOptions _renderOptions;
-    private readonly string _verificationUrl;
+    private readonly IReadOnlyList<Uri> _verificationUrls;
     private readonly TimeSpan _verificationTimeout;
     private readonly RuntimeHealthOptions _runtimeHealthOptions;
     private readonly RuntimeHealthTracker _healthTracker = new();
@@ -126,7 +127,7 @@ public sealed partial class ConnectionManager : IAsyncDisposable
         RecoveryManager recovery,
         IProxyHttpChecker verificationProxy,
         SingBoxRenderOptions? renderOptions = null,
-        string verificationUrl = "https://www.gstatic.com/generate_204",
+        IReadOnlyList<Uri>? verificationUrls = null,
         TimeSpan? verificationTimeout = null,
         IKillSwitchManager? killSwitch = null,
         RuntimeHealthOptions? runtimeHealthOptions = null,
@@ -147,6 +148,7 @@ public sealed partial class ConnectionManager : IAsyncDisposable
         _serverRepository = serverRepository;
         _checkRepository = checkRepository;
         _splitTunnelRepository = splitTunnelRepository;
+        _serviceRoutingCommandHandler = new ServiceRoutingCommandHandler(splitTunnelRepository);
         _serverChecker = serverChecker;
         _bulkServerChecker = bulkServerChecker ?? serverChecker;
         _connectBest = connectBest;
@@ -159,7 +161,12 @@ public sealed partial class ConnectionManager : IAsyncDisposable
         _killSwitchEnabled = KillSwitchStateStore.ReadEnabled();
         _status = _status with { KillSwitch = _killSwitchEnabled };
         _renderOptions = renderOptions ?? new SingBoxRenderOptions();
-        _verificationUrl = verificationUrl;
+        if (verificationUrls is not null && verificationUrls.Count == 0)
+        {
+            throw new ArgumentException("At least one verification URL is required.", nameof(verificationUrls));
+        }
+
+        _verificationUrls = verificationUrls?.ToArray() ?? VerificationDefaults.Urls;
         _verificationTimeout = verificationTimeout ?? TimeSpan.FromSeconds(15);
         _runtimeHealthOptions = runtimeHealthOptions ?? new RuntimeHealthOptions();
         _runtimeHealthOptions.Validate();
@@ -691,6 +698,12 @@ public sealed partial class ConnectionManager : IAsyncDisposable
 
             case IpcCommands.ReloadSplitTunnel:
                 return ToJson(await ReloadSplitTunnelAsync(cancellationToken).ConfigureAwait(false));
+
+            case IpcCommands.SetServiceRouting:
+                return ToJson(await _serviceRoutingCommandHandler.ApplyAsync(
+                    ReadPayload<ServiceRoutingRequest>(request.Payload),
+                    ReloadSplitTunnelAsync,
+                    cancellationToken).ConfigureAwait(false));
 
             case IpcCommands.ListRunningApps:
                 var runningSearch = ReadOptionalSearch(request.Payload);
@@ -1593,8 +1606,7 @@ public sealed partial class ConnectionManager : IAsyncDisposable
             }
 
             var wasHealthy = _lastHealthProbeHealthy;
-            var probe = await _verificationProxy.CheckHttp204Async(
-                new Uri(_verificationUrl, UriKind.Absolute),
+            var probe = await ProbeVerificationTargetsAsync(
                 _runtimeProbeProxy,
                 _runtimeHealthOptions.ProbeTimeout,
                 operationToken).ConfigureAwait(false);
@@ -1964,9 +1976,11 @@ public sealed partial class ConnectionManager : IAsyncDisposable
 
             if (!verification.IsHttp204)
             {
-                var reason = verification.FailureKind == CheckFailureKind.UnexpectedStatus
-                    ? $"Verification returned HTTP {verification.HttpStatus}, expected HTTP 204."
-                    : verification.ErrorSanitized ?? "Real verification request through VPN failed.";
+                var reason = !string.IsNullOrWhiteSpace(verification.ErrorSanitized)
+                    ? verification.ErrorSanitized
+                    : verification.FailureKind == CheckFailureKind.UnexpectedStatus
+                        ? $"Verification returned HTTP {verification.HttpStatus}, expected HTTP 204."
+                        : "Real verification request through VPN failed.";
                 throw CheckFailure(nameof(TunnelFailureKind.VerificationFailed), reason);
             }
 
@@ -2055,11 +2069,46 @@ public sealed partial class ConnectionManager : IAsyncDisposable
         }
     }
 
+    private async Task<ProxyHttpCheckResult> ProbeVerificationTargetsAsync(
+        Uri proxyUri,
+        TimeSpan timeoutPerTarget,
+        CancellationToken cancellationToken)
+    {
+        int? latencyMs = null;
+        foreach (var target in _verificationUrls)
+        {
+            var probe = await _verificationProxy.CheckHttp204Async(
+                target,
+                proxyUri,
+                timeoutPerTarget,
+                cancellationToken).ConfigureAwait(false);
+            if (!probe.IsHttp204)
+            {
+                return WithVerificationTarget(probe, target);
+            }
+
+            if (probe.LatencyMs is int value)
+            {
+                latencyMs = latencyMs is null ? value : Math.Max(latencyMs.Value, value);
+            }
+        }
+
+        return new ProxyHttpCheckResult
+        {
+            IsHttp204 = true,
+            LatencyMs = latencyMs,
+            HttpStatus = 204,
+            FailureKind = CheckFailureKind.None,
+        };
+    }
+
     private async Task<ProxyHttpCheckResult> WaitForVerificationAsync(Uri? proxyUri, bool directThroughTunnel, CancellationToken cancellationToken)
     {
-        var verificationUrl = new Uri(_verificationUrl);
+        var targets = _verificationUrls;
         var useProxy = !directThroughTunnel;
-        ProxyHttpCheckResult? last = null;
+        var passed = new bool[targets.Count];
+        var latencies = new int?[targets.Count];
+        var lastFailures = new ProxyHttpCheckResult?[targets.Count];
         var attempts = 0;
         var stopwatch = Stopwatch.StartNew();
         var deadline = DateTimeOffset.UtcNow + _verificationTimeout;
@@ -2080,7 +2129,7 @@ public sealed partial class ConnectionManager : IAsyncDisposable
                         useProxy,
                         attempts,
                         exited.FailureKind,
-                        last?.HttpStatus,
+                        Array.Find(lastFailures, static failure => failure is not null)?.HttpStatus,
                         stopwatch.ElapsedMilliseconds,
                         exited.ErrorSanitized);
                 }
@@ -2089,31 +2138,88 @@ public sealed partial class ConnectionManager : IAsyncDisposable
                 return exited;
             }
 
-            var remaining = deadline - DateTimeOffset.UtcNow;
-            var attemptTimeout = remaining < TimeSpan.FromSeconds(3) ? remaining : TimeSpan.FromSeconds(3);
-            if (attemptTimeout <= TimeSpan.Zero)
+            var deadlineReached = false;
+            for (var index = 0; index < targets.Count; index++)
             {
-                break;
-            }
-
-            attempts++;
-            last = directThroughTunnel
-                ? await _verificationProxy.CheckDirectHttp204Async(verificationUrl, attemptTimeout, cancellationToken).ConfigureAwait(false)
-                : await _verificationProxy.CheckHttp204Async(verificationUrl, proxyUri, attemptTimeout, cancellationToken).ConfigureAwait(false);
-            if (last.IsHttp204)
-            {
-                if (_logger is not null)
+                if (passed[index])
                 {
-                    LogVerificationSucceeded(_logger, useProxy, attempts, last.LatencyMs, stopwatch.ElapsedMilliseconds);
+                    continue;
                 }
 
-                return last;
+                var remaining = deadline - DateTimeOffset.UtcNow;
+                var attemptTimeout = remaining < TimeSpan.FromSeconds(3) ? remaining : TimeSpan.FromSeconds(3);
+                if (attemptTimeout <= TimeSpan.Zero)
+                {
+                    deadlineReached = true;
+                    break;
+                }
+
+                attempts++;
+                var probe = directThroughTunnel
+                    ? await _verificationProxy.CheckDirectHttp204Async(targets[index], attemptTimeout, cancellationToken).ConfigureAwait(false)
+                    : await _verificationProxy.CheckHttp204Async(targets[index], proxyUri, attemptTimeout, cancellationToken).ConfigureAwait(false);
+                if (probe.IsHttp204)
+                {
+                    passed[index] = true;
+                    latencies[index] = probe.LatencyMs;
+                    lastFailures[index] = null;
+                }
+                else
+                {
+                    lastFailures[index] = probe;
+                }
+            }
+
+            if (passed.All(static value => value))
+            {
+                int? latencyMs = null;
+                foreach (var value in latencies)
+                {
+                    if (value is int latency)
+                    {
+                        latencyMs = latencyMs is null ? latency : Math.Max(latencyMs.Value, latency);
+                    }
+                }
+
+                var verified = new ProxyHttpCheckResult
+                {
+                    IsHttp204 = true,
+                    LatencyMs = latencyMs,
+                    HttpStatus = 204,
+                    FailureKind = CheckFailureKind.None,
+                };
+                if (_logger is not null)
+                {
+                    LogVerificationSucceeded(_logger, useProxy, attempts, verified.LatencyMs, stopwatch.ElapsedMilliseconds);
+                }
+
+                return verified;
+            }
+
+            if (deadlineReached)
+            {
+                break;
             }
 
             await Task.Delay(250, cancellationToken).ConfigureAwait(false);
         }
 
-        var result = last ?? new ProxyHttpCheckResult { FailureKind = CheckFailureKind.Timeout, ErrorSanitized = "Verification timed out." };
+        var failedIndex = Array.FindIndex(passed, static value => !value);
+        var result = new ProxyHttpCheckResult
+        {
+            FailureKind = CheckFailureKind.Timeout,
+            ErrorSanitized = "Verification timed out.",
+        };
+        if (failedIndex >= 0 && lastFailures[failedIndex] is { } failure)
+        {
+            result = failure;
+        }
+
+        if (failedIndex >= 0)
+        {
+            result = WithVerificationTarget(result, targets[failedIndex]);
+        }
+
         if (_logger is not null)
         {
             LogVerificationFailed(
@@ -2130,17 +2236,29 @@ public sealed partial class ConnectionManager : IAsyncDisposable
         return result;
     }
 
+    private static ProxyHttpCheckResult WithVerificationTarget(ProxyHttpCheckResult result, Uri target)
+    {
+        if (string.IsNullOrWhiteSpace(result.ErrorSanitized) || string.IsNullOrEmpty(target.Host))
+        {
+            return result;
+        }
+
+        return result with { ErrorSanitized = target.Host + ": " + result.ErrorSanitized };
+    }
+
     private async Task<SplitTunnelingOptions> LoadSplitTunnelingAsync(CancellationToken cancellationToken)
     {
         await _splitTunnelRepository.InitializeAsync(cancellationToken).ConfigureAwait(false);
         var profile = await _splitTunnelRepository.GetActiveProfileAsync(cancellationToken).ConfigureAwait(false);
         var enabled = await _splitTunnelRepository.GetSplitTunnelingEnabledAsync(cancellationToken).ConfigureAwait(false);
+        var serviceRouting = await _splitTunnelRepository.GetServiceRoutingAsync(cancellationToken).ConfigureAwait(false);
         return _renderOptions.SplitTunneling with
         {
             Enabled = enabled,
             Profile = profile,
             RuleSetDirectory = _renderOptions.SplitTunneling.RuleSetDirectory,
             PreferExternalRuleSets = _renderOptions.SplitTunneling.PreferExternalRuleSets,
+            ServiceRouting = serviceRouting,
         };
     }
 
@@ -2727,6 +2845,7 @@ public sealed partial class ConnectionManager : IAsyncDisposable
         {
             await StopTrafficSamplerAsync().ConfigureAwait(false);
             _operationLock.Dispose();
+            _serviceRoutingCommandHandler.Dispose();
         }
     }
 
@@ -2773,6 +2892,45 @@ public sealed partial class ConnectionManager : IAsyncDisposable
         Publish(IpcEvents.ServersChecked, results);
     }
 
+    /// <summary>
+    /// Handles servers deleted by the background auto-checker: disconnects the tunnel first if the
+    /// active server was removed, then publishes the removed identifiers so UI rows disappear live.
+    /// </summary>
+    public async Task HandleAutoRemovedServersAsync(
+        IReadOnlyList<string> serverIds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(serverIds);
+        if (serverIds.Count == 0)
+        {
+            return;
+        }
+
+        var activeServerId = _status.ServerId ?? _currentServer?.Id;
+        if (!string.IsNullOrWhiteSpace(activeServerId)
+            && serverIds.Contains(activeServerId, StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                await DisconnectAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                if (_logger is not null)
+                {
+                    LogRemovedServerDisconnectFailed(_logger, ex.GetType().Name);
+                }
+            }
+        }
+
+        if (_logger is not null)
+        {
+            LogServersAutoRemoved(_logger, serverIds.Count);
+        }
+
+        Publish(IpcEvents.ServersRemoved, serverIds);
+    }
+
     [LoggerMessage(EventId = 4001, Level = LogLevel.Information, Message = "Connect started: Server={ServerId} Protocol={Protocol} Mode={Mode}")]
     private static partial void LogConnectStarted(ILogger logger, string serverId, ServerProtocol protocol, VpnConnectionMode mode);
 
@@ -2793,6 +2951,12 @@ public sealed partial class ConnectionManager : IAsyncDisposable
 
     [LoggerMessage(EventId = 4007, Level = LogLevel.Warning, Message = "Verification failed: Proxy={UseProxy} Attempts={Attempts} FailureKind={FailureKind} HttpStatus={HttpStatus} ElapsedMs={ElapsedMs} Error={Error}")]
     private static partial void LogVerificationFailed(ILogger logger, bool useProxy, int attempts, CheckFailureKind failureKind, int? httpStatus, long elapsedMs, string? error);
+
+    [LoggerMessage(EventId = 4008, Level = LogLevel.Information, Message = "Auto-check removed {Count} failed server(s).")]
+    private static partial void LogServersAutoRemoved(ILogger logger, int count);
+
+    [LoggerMessage(EventId = 4009, Level = LogLevel.Warning, Message = "Disconnect after auto-removing the active server failed: ErrorType={ErrorType}")]
+    private static partial void LogRemovedServerDisconnectFailed(ILogger logger, string errorType);
 
     private static ServerSummary ToServerSummary(ServerConfig server, CheckResult? latestCheck)
     {

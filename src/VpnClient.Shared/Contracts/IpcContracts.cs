@@ -68,6 +68,7 @@ public static class IpcCommands
     public const string RemoveIpRule = "RemoveIpRule";
     public const string SetLanBypass = "SetLanBypass";
     public const string ReloadSplitTunnel = "ReloadSplitTunnel";
+    public const string SetServiceRouting = "SetServiceRouting";
     public const string ListRunningApps = "ListRunningApps";
     public const string ListInstalledApps = "ListInstalledApps";
     public const string SetRenderOptions = "SetRenderOptions";
@@ -88,6 +89,12 @@ public static class IpcEvents
     /// <c>CheckResult</c> values so the UI can update and re-sort the list without a full reload.
     /// </summary>
     public const string ServersChecked = "ServersChecked";
+
+    /// <summary>
+    /// Servers deleted by the background auto-checker after a failed check. The payload is the
+    /// serialized list of removed server identifiers so the UI can drop the rows without a full reload.
+    /// </summary>
+    public const string ServersRemoved = "ServersRemoved";
     public const string SourceUpdated = "SourceUpdated";
     public const string RulesUpdated = "RulesUpdated";
     public const string Failover = "Failover";
@@ -226,6 +233,33 @@ public sealed record SplitTunnelModeRequest
     public required string Mode { get; init; }
 
     public string? ProfileId { get; init; }
+}
+
+public enum ServiceRoutingMode
+{
+    Default,
+    ThroughVpn,
+    Direct,
+}
+
+public sealed record ServiceRoutingRequest
+{
+    public ServiceRoutingMode? Ai { get; init; }
+
+    public ServiceRoutingMode? YouTube { get; init; }
+
+    public ServiceRoutingMode? Telegram { get; init; }
+}
+
+public sealed record ServiceRoutingState
+{
+    public ServiceRoutingMode Ai { get; init; } = ServiceRoutingMode.Default;
+
+    public ServiceRoutingMode YouTube { get; init; } = ServiceRoutingMode.Default;
+
+    public ServiceRoutingMode Telegram { get; init; } = ServiceRoutingMode.Default;
+
+    public SplitTunnelUpdateResult? Update { get; init; }
 }
 
 public sealed record AddAppRuleRequest

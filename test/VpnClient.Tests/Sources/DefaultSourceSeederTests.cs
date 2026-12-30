@@ -15,7 +15,6 @@ public sealed class DefaultSourceSeederTests
         Assert.NotEmpty(sources);
         Assert.Equal(sources.Count, sources.Select(static source => source.Id).Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(sources.Count, sources.Select(static source => source.Url).Distinct(StringComparer.Ordinal).Count());
-        Assert.All(DefaultSourceCatalog.LegacyFreePublicSourceIds, id => Assert.Contains(sources, source => source.Id == id));
         Assert.All(sources, static source =>
         {
             Assert.True(Uri.TryCreate(source.Url, UriKind.Absolute, out var uri));
@@ -26,21 +25,27 @@ public sealed class DefaultSourceSeederTests
     }
 
     [Fact]
-    public void CatalogStartsWithIgareckRussiaCollection()
+    public void CatalogStartsWithSplateCollection()
     {
-        var firstTwo = DefaultSourceCatalog.FreePublicSources.Take(2).ToArray();
-
         Assert.Collection(
-            firstTwo,
+            DefaultSourceCatalog.FreePublicSources,
             first =>
             {
-                Assert.Equal("builtin-free-igareck-ru-vless", first.Id);
-                Assert.Equal("https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_VLESS_RUS.txt", first.Url);
+                Assert.Equal("builtin-free-splate-only-vless", first.Id);
+                Assert.Equal("https://raw.githubusercontent.com/splatedk-web/vless-splate-configs-country/main/subscriptions/only_vless.txt", first.Url);
+                Assert.Equal(180, first.UpdateIntervalMinutes);
             },
             second =>
             {
-                Assert.Equal("builtin-free-igareck-ru-all", second.Id);
-                Assert.Equal("https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_SS+All_RUS.txt", second.Url);
+                Assert.Equal("builtin-free-splate-ai", second.Id);
+                Assert.Equal("https://raw.githubusercontent.com/splatedk-web/vless-splate-configs-country/main/subscriptions/ai.txt", second.Url);
+                Assert.Equal(180, second.UpdateIntervalMinutes);
+            },
+            third =>
+            {
+                Assert.Equal("builtin-free-splate-vless", third.Id);
+                Assert.Equal("https://raw.githubusercontent.com/splatedk-web/vless-splate-configs-country/main/subscriptions/vless.txt", third.Url);
+                Assert.Equal(180, third.UpdateIntervalMinutes);
             });
     }
 
@@ -129,32 +134,28 @@ public sealed class DefaultSourceSeederTests
             var repository = new SqliteServerRepository(Path.Combine(directory, "vpn.db"), new TestSecretProtector());
             try
             {
-                var legacy = DefaultSourceCatalog.FreePublicSources
-                    .Where(static source => DefaultSourceCatalog.LegacyFreePublicSourceIds.Contains(source.Id, StringComparer.Ordinal))
-                    .ToList();
+                var legacy = DefaultSourceCatalog.LegacyFreePublicSourceIds;
                 Assert.NotEmpty(legacy);
-                foreach (var definition in legacy.Skip(1))
+                foreach (var legacyId in legacy.Skip(1))
                 {
                     await repository.UpsertSourceAsync(new ServerSource
                     {
-                        Id = definition.Id,
-                        Name = definition.Name,
-                        Url = definition.Url,
+                        Id = legacyId,
+                        Name = legacyId,
+                        Url = "https://example.com/" + legacyId,
                     });
                 }
 
                 // The first legacy source models an entry the user deleted before the upgrade.
                 var seeder = new DefaultSourceSeeder(repository, markerPath: markerPath);
-                var newDefinitions = DefaultSourceCatalog.FreePublicSources
-                    .Where(static source => !DefaultSourceCatalog.LegacyFreePublicSourceIds.Contains(source.Id, StringComparer.Ordinal))
-                    .ToList();
+                var newDefinitions = DefaultSourceCatalog.FreePublicSources;
                 Assert.NotEmpty(newDefinitions);
 
                 Assert.Equal(newDefinitions.Count, await seeder.SeedAsync());
 
                 var sources = await repository.ListSourcesAsync();
                 Assert.Equal(legacy.Count - 1 + newDefinitions.Count, sources.Count);
-                Assert.DoesNotContain(sources, source => source.Id == legacy[0].Id);
+                Assert.DoesNotContain(sources, source => source.Id == legacy[0]);
                 Assert.All(newDefinitions, definition => Assert.Contains(sources, source =>
                     source.Id == definition.Id && source.Enabled && source.AutoUpdate && !source.IsUserAdded));
 

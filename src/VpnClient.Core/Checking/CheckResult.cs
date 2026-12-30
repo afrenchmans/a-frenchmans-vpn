@@ -43,6 +43,13 @@ public sealed record CheckResult
 
     public double? UploadKbps { get; init; }
 
+    /// <summary>
+    /// When the stored download/upload speed sample was actually measured. Null on legacy rows,
+    /// where <see cref="CheckedAt"/> is used as a fallback, and on results without speed data.
+    /// Kept when a fresh sample is reused so repeated checks do not extend its lifetime.
+    /// </summary>
+    public DateTimeOffset? SpeedMeasuredAt { get; init; }
+
     public double? JitterMs { get; init; }
 
     /// <summary>Number of HTTP verification probes attempted for this check, when measured.</summary>
@@ -89,6 +96,7 @@ public sealed record CheckResult
             FirstByteMs = null,
             DownloadKbps = null,
             UploadKbps = null,
+            SpeedMeasuredAt = null,
             JitterMs = null,
         };
     }

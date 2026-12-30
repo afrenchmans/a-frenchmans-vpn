@@ -44,28 +44,55 @@ public sealed class ServerChecker : IServerChecker
                 ? await _tcpChecker.CheckAsync(server.Host, server.Port, _options.ConnectTimeout, overallTimeout.Token).ConfigureAwait(false)
                 : new TcpCheckResult { Connected = false };
             var proxyUri = _options.ProxyResolver?.Invoke(server) ?? _options.ProxyUri;
-            var probes = new List<ProxyHttpCheckResult>();
-            for (var index = 0; index < _options.StabilityProbes; index++)
+            var targets = _options.VerificationUrls;
+            var probesByTarget = new List<ProxyHttpCheckResult>[targets.Count];
+            for (var index = 0; index < targets.Count; index++)
             {
-                if (index > 0
-                    && !ServerProbeQuality.CanStillPass(
+                probesByTarget[index] = [];
+            }
+
+            var verificationStopped = false;
+            for (var round = 0; round < _options.StabilityProbes && !verificationStopped; round++)
+            {
+                for (var index = 0; index < targets.Count; index++)
+                {
+                    var probes = probesByTarget[index];
+                    if (!ServerProbeQuality.CanStillPass(
                         _options.StabilityProbes,
                         probes.Count,
                         probes.Count(static probe => probe.IsHttp204)))
-                {
-                    break;
-                }
+                    {
+                        verificationStopped = true;
+                        break;
+                    }
 
-                var probe = await _proxyChecker.CheckHttp204Async(
-                    _options.VerificationUrl,
-                    proxyUri,
-                    _options.RequestTimeout,
-                    overallTimeout.Token).ConfigureAwait(false);
-                probes.Add(probe);
+                    var probe = await _proxyChecker.CheckHttp204Async(
+                        targets[index],
+                        proxyUri,
+                        _options.RequestTimeout,
+                        overallTimeout.Token).ConfigureAwait(false);
+                    probes.Add(probe);
+                    if (!ServerProbeQuality.CanStillPass(
+                        _options.StabilityProbes,
+                        probes.Count,
+                        probes.Count(static probe => probe.IsHttp204)))
+                    {
+                        verificationStopped = true;
+                        break;
+                    }
+                }
             }
 
-            var firstProxy = probes[0];
-            var quality = ServerProbeQuality.Summarize(probes);
+            var targetProbes = new List<ServerProbeTarget>(targets.Count);
+            for (var index = 0; index < targets.Count; index++)
+            {
+                targetProbes.Add(new ServerProbeTarget(targets[index], probesByTarget[index]));
+            }
+
+            var firstProxy = probesByTarget[0].Count > 0
+                ? probesByTarget[0][0]
+                : new ProxyHttpCheckResult { FailureKind = CheckFailureKind.Timeout, ErrorSanitized = "Server verification produced no probe results." };
+            var quality = ServerProbeQuality.SummarizeTargets(targetProbes);
             var tcpConnected = tcp.Connected;
             var proxyConnected = quality.Passed;
             // The proxied HTTP 204 probe is the authoritative data-path check. A direct TCP
@@ -74,15 +101,24 @@ public sealed class ServerChecker : IServerChecker
             var verificationSucceeded = proxyConnected;
             double? downloadKbps = null;
             double? uploadKbps = null;
+            DateTimeOffset? speedMeasuredAt = null;
 
             if (proxyConnected && _options.CheckSpeed && _options.DownloadSpeedUrl is not null && !overallTimeout.IsCancellationRequested)
             {
                 downloadKbps = await TryCheckDownloadSpeedAsync(proxyUri, overallTimeout.Token, cancellationToken).ConfigureAwait(false);
+                if (downloadKbps is > 0)
+                {
+                    speedMeasuredAt = DateTimeOffset.UtcNow;
+                }
             }
 
             if (proxyConnected && _options.CheckUpload && _options.UploadSpeedUrl is not null && !overallTimeout.IsCancellationRequested)
             {
                 uploadKbps = await TryCheckUploadSpeedAsync(proxyUri, overallTimeout.Token, cancellationToken).ConfigureAwait(false);
+                if (uploadKbps is > 0)
+                {
+                    speedMeasuredAt = DateTimeOffset.UtcNow;
+                }
             }
 
             var proxyLatencyMs = quality.MedianLatencyMs ?? firstProxy.LatencyMs;
@@ -104,6 +140,7 @@ public sealed class ServerChecker : IServerChecker
                 FirstByteMs = firstProxy.FirstByteMs,
                 DownloadKbps = downloadKbps,
                 UploadKbps = uploadKbps,
+                SpeedMeasuredAt = speedMeasuredAt,
                 JitterMs = quality.JitterMs,
                 ProbeCount = quality.ProbeCount,
                 ProbeSuccessCount = quality.ProbeSuccessCount,

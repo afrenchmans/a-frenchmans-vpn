@@ -106,6 +106,7 @@ public partial class App : System.Windows.Application, IAsyncDisposable
         services.AddSingleton<TrayService>();
         services.AddSingleton<IAutostartService, WindowsAutostartService>();
         services.AddSingleton<IpcService>();
+        services.AddSingleton<IIpcService>(static provider => provider.GetRequiredService<IpcService>());
         services.AddSingleton<QrCodeService>();
         services.AddSingleton<AppIconService>();
         services.AddSingleton<IUpdateChecker, UpdateChecker>();

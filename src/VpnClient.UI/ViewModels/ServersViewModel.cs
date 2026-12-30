@@ -484,6 +484,47 @@ public sealed class ServersViewModel : ViewModelBase
     }
 
     /// <summary>
+    /// Removes rows for servers deleted by the service in the background (failed auto-check)
+    /// without a full IPC reload, keeping the current selection when it still exists.
+    /// </summary>
+    public void RemoveServers(IReadOnlyCollection<string> serverIds)
+    {
+        ArgumentNullException.ThrowIfNull(serverIds);
+        if (serverIds.Count == 0 || Servers.Count == 0)
+        {
+            return;
+        }
+
+        var removeIds = new HashSet<string>(serverIds, StringComparer.OrdinalIgnoreCase);
+        var removed = new List<ServerItemViewModel>();
+        foreach (var server in Servers)
+        {
+            if (removeIds.Contains(server.Id))
+            {
+                removed.Add(server);
+            }
+        }
+
+        if (removed.Count == 0)
+        {
+            return;
+        }
+
+        var previousSelectedId = SelectedServer is not null && !removeIds.Contains(SelectedServer.Id)
+            ? SelectedServer.Id
+            : null;
+        foreach (var server in removed)
+        {
+            Servers.Remove(server);
+        }
+
+        RebuildFilterOptions();
+        RefreshFilter(previousSelectedId, markInteraction: false, scrollToSelection: false);
+        MarkLocalUpdate();
+        ServersRefreshed?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
     /// Загружает список только если он ещё не загружен. Повторный RefreshAsync на каждое
     /// открытие вкладки на 31 тыс. серверов занимает секунды и сбрасывает выбор пользователя.
     /// </summary>

@@ -318,6 +318,61 @@ public sealed class SqliteServerRepository : IServerRepository, IDisposable
         }
     }
 
+    public async Task<IReadOnlyList<string>> RemoveServersAsync(
+        IReadOnlyCollection<string> ids,
+        bool keepFavorites = true,
+        bool keepManual = true,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        if (ids.Count == 0)
+        {
+            return [];
+        }
+
+        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            var sqliteTransaction = (SqliteTransaction)transaction;
+            var removed = new List<string>();
+            foreach (var id in ids.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (string.IsNullOrWhiteSpace(id))
+                {
+                    continue;
+                }
+
+                await using var command = connection.CreateCommand();
+                command.Transaction = sqliteTransaction;
+                command.CommandText =
+                    """
+                    DELETE FROM servers
+                    WHERE id = @id
+                      AND (@keep_favorites = 1 AND is_favorite = 1) = 0
+                      AND (@keep_manual = 1 AND (source_id = 'manual' OR source_id IS NULL)) = 0
+                    """;
+                command.Parameters.AddWithValue("@id", id);
+                command.Parameters.AddWithValue("@keep_favorites", keepFavorites ? 1 : 0);
+                command.Parameters.AddWithValue("@keep_manual", keepManual ? 1 : 0);
+                if (await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0)
+                {
+                    removed.Add(id);
+                }
+            }
+
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return removed;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task<bool> SetFavoriteAsync(string id, bool isFavorite, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);

@@ -19,7 +19,7 @@ public sealed class IpcException : Exception
 /// Тонкая async-обёртка над VpnClient.Contracts.IpcClient. Без блокирующих вызовов;
 /// все команды принимают CancellationToken. Секреты не логируются и не попадают в сообщения об ошибках.
 /// </summary>
-public sealed class IpcService : IDisposable
+public sealed class IpcService : IIpcService
 {
     private static readonly JsonSerializerOptions JsonOptions = CreateOptions();
 

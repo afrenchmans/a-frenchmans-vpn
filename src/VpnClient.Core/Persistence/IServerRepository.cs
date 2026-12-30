@@ -37,6 +37,12 @@ public interface IServerRepository
 
     Task<bool> RemoveServerAsync(string id, CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<string>> RemoveServersAsync(
+        IReadOnlyCollection<string> ids,
+        bool keepFavorites = true,
+        bool keepManual = true,
+        CancellationToken cancellationToken = default);
+
     Task<bool> SetFavoriteAsync(string id, bool isFavorite, CancellationToken cancellationToken = default);
 
     Task<int> RemoveStaleAsync(

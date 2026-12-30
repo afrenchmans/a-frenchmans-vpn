@@ -280,13 +280,19 @@ public static class ServerRatingCalculator
                 0,
                 100);
 
+        // Background reachability checks copy the still-fresh speed sample into each result, so
+        // several history rows can refer to one measurement. Count each measurement once by its
+        // SpeedMeasuredAt timestamp (legacy rows without it fall back to CheckedAt) so a newly
+        // measured speed is not diluted by duplicated cached copies.
         var downloadSamples = recent
             .Where(static result => result.Success && result.DownloadKbps is > 0)
-            .Select(static result => result.DownloadKbps!.Value)
+            .GroupBy(static result => result.SpeedMeasuredAt ?? result.CheckedAt)
+            .Select(static group => group.First().DownloadKbps!.Value)
             .ToList();
         var uploadSamples = recent
             .Where(static result => result.Success && result.UploadKbps is > 0)
-            .Select(static result => result.UploadKbps!.Value)
+            .GroupBy(static result => result.SpeedMeasuredAt ?? result.CheckedAt)
+            .Select(static group => group.First().UploadKbps!.Value)
             .ToList();
 
         var downloadScore = downloadSamples.Count == 0

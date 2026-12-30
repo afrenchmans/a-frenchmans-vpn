@@ -28,6 +28,7 @@ coverage.*
 *.wixpdb
 *.wixobj
 *.cache
+installer/VpnClient.Setup/AppFiles.generated.wxs
 
 # Logs and local state
 *.log

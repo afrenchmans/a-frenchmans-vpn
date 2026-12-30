@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 using VpnClient.Core.SplitTunneling;
 
@@ -6,7 +7,9 @@ namespace VpnClient.Core.Persistence;
 
 public sealed class SqliteSplitTunnelRepository : ISplitTunnelRepository, IDisposable
 {
+    private const string ServiceRoutingSettingKey = "service_routing";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions RoutingJsonOptions = CreateRoutingJsonOptions();
     private readonly string _connectionString;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _initialized;
@@ -271,7 +274,72 @@ public sealed class SqliteSplitTunnelRepository : ISplitTunnelRepository, IDispo
         return await SaveProfileAsync(profile with { Enabled = enabled }, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<ServiceRoutingOptions> GetServiceRoutingAsync(CancellationToken cancellationToken = default)
+    {
+        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT value FROM split_tunnel_settings WHERE key=@key";
+            command.Parameters.AddWithValue("@key", ServiceRoutingSettingKey);
+            var json = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return new ServiceRoutingOptions();
+            }
+
+            try
+            {
+                var options = JsonSerializer.Deserialize<ServiceRoutingOptions>(json, RoutingJsonOptions) ?? new ServiceRoutingOptions();
+                ServiceRoutingCatalog.Validate(options);
+                return options;
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentOutOfRangeException)
+            {
+                return new ServiceRoutingOptions();
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task SetServiceRoutingAsync(ServiceRoutingOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ServiceRoutingCatalog.Validate(options);
+        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                INSERT INTO split_tunnel_settings(key,value) VALUES(@key,@value)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+                """;
+            command.Parameters.AddWithValue("@key", ServiceRoutingSettingKey);
+            command.Parameters.AddWithValue("@value", JsonSerializer.Serialize(options, RoutingJsonOptions));
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public void Dispose() => _gate.Dispose();
+
+    private static JsonSerializerOptions CreateRoutingJsonOptions()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        options.Converters.Add(new JsonStringEnumConverter());
+        return options;
+    }
 
     private async Task EnsureInitializedAsync(CancellationToken cancellationToken)
     {

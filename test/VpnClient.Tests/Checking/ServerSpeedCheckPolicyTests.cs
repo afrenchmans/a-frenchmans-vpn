@@ -38,6 +38,27 @@ public sealed class ServerSpeedCheckPolicyTests
     }
 
     [Fact]
+    public void SpeedMeasuredAtKeepsReusedCopiesFromExtendingFreshness()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var staleCopy = CreateResult(now.AddMinutes(-5), success: true, downloadKbps: 25_000, uploadKbps: 9_000) with
+        {
+            SpeedMeasuredAt = now.AddHours(-13),
+        };
+        var freshCopy = CreateResult(now.AddMinutes(-5), success: true, downloadKbps: 25_000, uploadKbps: 9_000) with
+        {
+            SpeedMeasuredAt = now.AddHours(-11),
+        };
+
+        Assert.False(ServerSpeedCheckPolicy.HasFreshDownload([staleCopy], now, TimeSpan.FromHours(12)));
+        Assert.False(ServerSpeedCheckPolicy.HasFreshUpload([staleCopy], now, TimeSpan.FromHours(12)));
+        var fresh = ServerSpeedCheckPolicy.GetFreshDownloadSample([freshCopy], now, TimeSpan.FromHours(12));
+        Assert.NotNull(fresh);
+        Assert.Equal(25_000, fresh!.Value.Kbps);
+        Assert.Equal(now.AddHours(-11), fresh.Value.MeasuredAt);
+    }
+
+    [Fact]
     public void RejectsNonPositiveRefreshInterval()
     {
         Assert.Throws<ArgumentOutOfRangeException>(
